@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+*-venv/
+
+# Local config, state, runtime. Never commit: contains Telegram tokens,
+# chat IDs, the HA webhook URL, and the monitored onion addresses.
+*config*.json
+*state*.json
+webmon_snapshots*/
+snapshots/
+*.log
+*.out
+*.pid
+
+# Old copies: git is the backup now
+backups/
+archive/
+*.bak
+*.bak.*
+webmon_gui.v*.py
+*.tar.gz
+*.zip
+
+# Editor
+*.swp
+.vscode/
+.idea/
