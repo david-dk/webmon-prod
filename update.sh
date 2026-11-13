@@ -27,7 +27,7 @@ die(){ echo "${c_red}ERROR:${c_off} $*" >&2; exit 1; }
 [ -f .env ] && { set -a; . ./.env; set +a; }
 PORT="${WEBMON_PORT:-5000}"
 OLD="$(curl -fs "http://localhost:$PORT/api/version" 2>/dev/null || echo '(not running)')"
-REQ_BEFORE="$(sha1sum requirements.txt | cut -d' ' -f1)"
+REQ_BEFORE="$(sha1sum requirements.txt 2>/dev/null | cut -d" " -f1)"
 
 say "fetching from GitHub"
 git fetch --tags --quiet origin
@@ -43,7 +43,7 @@ say "checking the new code is valid Python"
 "$VENV/bin/python3" -c "import ast,sys; ast.parse(open('webmon_gui.py').read())" \
   || die "webmon_gui.py doesn't parse. Service NOT restarted. Roll back: ./update.sh <previous tag>"
 
-if [ "$(sha1sum requirements.txt | cut -d' ' -f1)" != "$REQ_BEFORE" ]; then
+if [ "$(sha1sum requirements.txt 2>/dev/null | cut -d" " -f1)" != "$REQ_BEFORE" ]; then
   say "requirements changed, installing"
   "$VENV/bin/pip" install -q -r requirements.txt
 fi
