@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.4 (2026-11-13)
+
+- Mobile layout: on phones the page uses tighter spacing, bigger buttons,
+  two screenshots per row and a full-screen site detail view. Text boxes no
+  longer make iPhone zoom in. Desktop layout is unchanged.
+- Can be added to a phone's home screen and opens like an app.
+- Onion sites: a quick plain fetch warms up the Tor route before the browser
+  render, so the first browser load is less likely to time out.
+- Keywords show as compact chips; fired keywords are tinted, hover for sites.
+
 ## v1.3 (2026-11-13)
 
 - Screenshot Gallery is now the first card, followed by Monitored Sites.

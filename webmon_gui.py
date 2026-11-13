@@ -41,7 +41,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.3"
+APP_VERSION = "1.4"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -1650,6 +1650,11 @@ HTML_TEMPLATE = r"""
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="webmon">
+<meta name="theme-color" content="#0a0a0f">
 <title>DKrypt // webmon<!--ENV_TITLE--></title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%230a0a0f'/%3E%3Ccircle%20cx='16'%20cy='16'%20r='9'%20fill='none'%20stroke='%2300ff88'%20stroke-width='2'/%3E%3Ccircle%20cx='16'%20cy='16'%20r='3.2'%20fill='%2300ff88'/%3E%3C/svg%3E">
 <style>
@@ -1872,6 +1877,39 @@ body::after {
 .kw-chip.fired { border-color:var(--red); background:rgba(255,60,60,0.12); }
 .kw-chip .kw-x { background:none; border:none; color:var(--text-dim); cursor:pointer; font-size:11px; padding:0 4px; }
 .kw-chip .kw-x:hover { color:var(--red); }
+
+/* Phones: tighter spacing, bigger tap targets, full-screen site detail */
+@media (max-width: 640px) {
+    .app { padding: 12px; }
+    .header { padding: 10px 0 16px; margin-bottom: 16px; gap: 10px; }
+    .logo { font-size: 18px; letter-spacing: 2px; flex-wrap: wrap; }
+    .controls { width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    .status-badge { padding: 6px 10px; font-size: 10px; letter-spacing: 1px; }
+    .grid { gap: 14px; }
+    .card-header { padding: 10px 12px; flex-wrap: wrap; gap: 8px; }
+    .card-header > div { width: 100%; }
+    .card-body { padding: 12px; }
+    .form-row { flex-direction: column; align-items: stretch; gap: 8px; }
+    .form-row .btn { width: 100%; padding: 12px; }
+    .form-input, .form-select { font-size: 16px; }
+    .url-item { flex-wrap: wrap; padding: 10px 4px; }
+    .url-info { flex: 1 1 calc(100% - 40px); }
+    .url-actions { width: 100%; justify-content: flex-end; }
+    .url-actions .btn { padding: 10px 14px; }
+    .drag-handle { font-size: 20px; padding: 6px; }
+    .url-text { font-size: 11px; }
+    .url-meta { line-height: 1.9; }
+    #galleryFilter { width: 100% !important; }
+    .gallery { grid-template-columns: 1fr 1fr !important; gap: 10px; }
+    .tile-shot, .tile-noshot { height: 140px; }
+    .tile.single .tile-shot, .tile.single .tile-noshot { height: 300px; }
+    .modal-overlay { padding: 0; align-items: stretch; }
+    .modal { max-width: none; max-height: 100vh; height: 100%; border-radius: 0; border: none; }
+    .modal-close { font-size: 28px; padding: 4px 12px; }
+    .log-container { height: 240px; font-size: 11px; }
+    .toast { left: 12px; right: 12px; bottom: 16px; text-align: center; }
+    body::after { display: none; }
+}
 </style>
 </head>
 <body>
