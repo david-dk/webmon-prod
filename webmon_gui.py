@@ -41,7 +41,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -1754,6 +1754,14 @@ body::after {
 .btn-group { display: flex; gap: 10px; margin-top: 16px; }
 
 .url-list { list-style: none; }
+.drag-handle {
+    cursor: grab; color: var(--text-dim); font-size: 16px; padding: 0 4px;
+    user-select: none; letter-spacing: -3px; line-height: 1;
+}
+.drag-handle:hover { color: var(--green); }
+.url-item.dragging { opacity: 0.4; }
+.url-item.drop-before { box-shadow: inset 0 2px 0 var(--green); }
+.url-item.drop-after { box-shadow: inset 0 -2px 0 var(--green); }
 .url-item {
     display: flex; align-items: center; justify-content: space-between;
     padding: 12px 14px; border-bottom: 1px solid var(--border); transition: background 0.15s; gap: 10px;
@@ -1874,10 +1882,26 @@ body::after {
     </div>
 
     <div class="grid">
+        <!-- Screenshot Gallery Card -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <span class="card-title">› Screenshot Gallery</span>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <input type="text" id="galleryFilter" class="form-input" placeholder="filter by nickname / status" style="width:240px;padding:5px 10px;font-size:11px;" oninput="renderGallery()">
+                    <button class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="loadConfig()">⟳</button>
+                </div>
+            </div>
+            <div class="card-body">
+                <div class="gallery" id="gallery">
+                    <div class="empty-state"><div class="icon">◉</div>No screenshots yet, run a check first</div>
+                </div>
+            </div>
+        </div>
+
         <!-- URLs Card -->
         <div class="card grid-full">
             <div class="card-header">
-                <span class="card-title">› Monitored Sites</span>
+                <span class="card-title">› Monitored Sites <span style="color:var(--text-dim);font-size:10px;letter-spacing:1px;text-transform:none;">drag ⋮⋮ to reorder</span></span>
                 <span class="card-title" id="urlCount" style="color:var(--green);">0 sites</span>
             </div>
             <div class="card-body">
@@ -1985,22 +2009,6 @@ body::after {
             </div>
         </div>
 
-        <!-- Screenshot Gallery Card -->
-        <div class="card grid-full">
-            <div class="card-header">
-                <span class="card-title">› Screenshot Gallery</span>
-                <div style="display:flex;gap:8px;align-items:center;">
-                    <input type="text" id="galleryFilter" class="form-input" placeholder="filter by nickname / status" style="width:240px;padding:5px 10px;font-size:11px;" oninput="renderGallery()">
-                    <button class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="loadConfig()">⟳</button>
-                </div>
-            </div>
-            <div class="card-body">
-                <div class="gallery" id="gallery">
-                    <div class="empty-state"><div class="icon">◉</div>No screenshots yet, run a check first</div>
-                </div>
-            </div>
-        </div>
-
         <!-- Log Card -->
         <div class="card grid-full">
             <div class="card-header">
@@ -2083,7 +2091,10 @@ async function loadConfig() {
     updateStatus(data.running);
 }
 
+let DRAGGING = false;
+
 function renderUrls() {
+    if (DRAGGING) return;   // don't rebuild the list under the user's mouse
     const urls = CFG.urls || [];
     const list = document.getElementById('urlList');
     document.getElementById('urlCount').textContent = `${urls.length} site${urls.length !== 1 ? 's' : ''}`;
@@ -2105,8 +2116,9 @@ function renderUrls() {
             ? `<div class="url-nick">${escHtml(nm)}</div>`
             : `<div class="url-nick unnamed">unnamed</div>`;
         return `
-            <li class="url-item ${paused ? 'paused' : ''}">
-                <div class="url-info">
+            <li class="url-item ${paused ? 'paused' : ''}" data-idx="${i}">
+                <span class="drag-handle" title="Drag to reorder" onmousedown="armDrag(this)" ontouchstart="armDrag(this)">⋮⋮</span>
+                <div class="url-info" style="flex:1;">
                     ${nickHtml}
                     <div class="url-text">${escHtml(url)}</div>
                     <div class="url-meta">
@@ -2125,6 +2137,63 @@ function renderUrls() {
             </li>`;
     }).join('');
 }
+
+// ─── Drag to reorder (1.2) ───
+// Only the ⋮⋮ handle starts a drag, so text in the row can still be selected.
+function armDrag(handle) {
+    const li = handle.closest('.url-item');
+    li.draggable = true;
+}
+document.addEventListener('mouseup', () => {
+    if (!DRAGGING) document.querySelectorAll('#urlList .url-item[draggable="true"]')
+        .forEach(li => li.draggable = false);
+});
+
+(function setupDrag() {
+    const list = document.getElementById('urlList');
+    let from = null;
+    const clear = () => list.querySelectorAll('.drop-before,.drop-after')
+        .forEach(el => el.classList.remove('drop-before', 'drop-after'));
+
+    list.addEventListener('dragstart', e => {
+        const li = e.target.closest('.url-item');
+        if (!li || !li.draggable) { e.preventDefault(); return; }
+        from = +li.dataset.idx; DRAGGING = true;
+        li.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(from));
+    });
+    list.addEventListener('dragover', e => {
+        const li = e.target.closest('.url-item');
+        if (from === null || !li) return;
+        e.preventDefault();
+        clear();
+        const r = li.getBoundingClientRect();
+        li.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+    });
+    list.addEventListener('drop', async e => {
+        e.preventDefault();
+        const li = e.target.closest('.url-item');
+        if (from === null || !li) return;
+        const r = li.getBoundingClientRect();
+        let to = +li.dataset.idx + (e.clientY < r.top + r.height / 2 ? 0 : 1);
+        if (to > from) to -= 1;
+        const urls = (CFG.urls || []).slice();
+        if (to !== from) {
+            const [moved] = urls.splice(from, 1);
+            urls.splice(to, 0, moved);
+            CFG.urls = urls;
+            const data = await api('/api/urls/order', 'POST', { urls });
+            if (!data.ok) toast(data.error || 'Could not save order', 'error');
+        }
+    });
+    list.addEventListener('dragend', e => {
+        const li = e.target.closest('.url-item');
+        if (li) { li.classList.remove('dragging'); li.draggable = false; }
+        clear(); from = null; DRAGGING = false;
+        renderUrls(); renderGallery();
+    });
+})();
 
 async function addUrl() {
     const input = document.getElementById('newUrl');
@@ -2529,6 +2598,21 @@ def add_url():
         cfg.setdefault("nicknames", {})[url] = nickname
     save_config(cfg)
     add_log("INFO", f"Site added: {nickname + ' ' if nickname else ''}({url})")
+    return jsonify({"ok": True})
+
+
+@app.route("/api/urls/order", methods=["POST"])
+def reorder_urls():
+    """Save a new site order (drag to reorder). Must be the same set of URLs,
+    so a stale page can't drop or resurrect a site. The order is also the
+    check order and the gallery order."""
+    cfg = load_config()
+    new = [u for u in (request.json or {}).get("urls", []) if isinstance(u, str)]
+    if sorted(new) != sorted(cfg["urls"]):
+        return jsonify({"ok": False, "error": "Site list changed, reload the page and try again"})
+    cfg["urls"] = new
+    save_config(cfg)
+    add_log("INFO", "Site order updated")
     return jsonify({"ok": True})
 
 

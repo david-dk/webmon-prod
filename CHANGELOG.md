@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3 (2026-11-13)
+
+- Screenshot Gallery is now the first card, followed by Monitored Sites.
+- Drag ⋮⋮ on a site to reorder the list. The order is saved and also used for
+  the gallery and the check order (`POST /api/urls/order`).
+
 ## v1.2 (2026-11-13)
 
 ### Deployment
