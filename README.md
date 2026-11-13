@@ -1,6 +1,6 @@
 # DKrypt webmon
 
-**v1.1** — production instance.
+**v1.2**
 
 A self-hosted change monitor for dark web and clearnet pages. It checks each
 page over Tor, works out what actually changed since the last check, and sends
@@ -9,51 +9,67 @@ a screenshot plus a readable diff to Telegram.
 Built for watching ransomware leak sites, where what matters is "did a new
 victim just get posted", not "did some byte on the page move".
 
-## Two instances
+## Install (first time)
 
-| | prod | dev |
+The server pulls straight from this repo and runs webmon as a systemd service,
+so it starts on boot and restarts itself if it crashes.
+
+```bash
+git clone https://github.com/david-dk/webmon-prod.git ~/webmon
+cd ~/webmon
+./install.sh
+```
+
+`install.sh` creates a Python environment in `.venv`, installs the packages
+and headless Chromium, writes `.env` from `.env.example`, stops any
+hand-started webmon processes, installs and starts the `webmon` service, and
+checks it's answering. It's safe to re-run.
+
+Options:
+
+| | |
+|---|---|
+| `--migrate-from-dev` | Copy the dev instance's config, state and screenshots (`~/webmon_gui_dev_*`, `~/webmon_snapshots_dev/`) into prod. Existing prod files get a `.bak-<date>` backup first. Use once, when promoting dev. |
+| `--tidy` | Move old webmon copies, backups and the dev files from your home folder into `~/webmon-archive/`. Nothing is deleted. |
+
+## Update
+
+```bash
+cd ~/webmon && ./update.sh
+```
+
+Pulls `main`, checks the code parses, installs new packages if
+`requirements.txt` changed, restarts the service and prints old → new version.
+To switch to (or roll back to) a tagged release: `./update.sh v1.2`.
+
+Your sites, keywords, history and screenshots live outside the code folder,
+and `.env` isn't tracked by git, so updates never touch them.
+
+## Settings (`.env`)
+
+| Variable | Default | |
 |---|---|---|
-| Port | 5000 | 5001 |
-| Directory | `~/webmon` | `~/webmon-dev` |
-| Config | `~/webmon_gui_config.json` | `~/webmon_gui_dev_config.json` |
-| State | `~/webmon_gui_state.json` | `~/webmon_gui_dev_state.json` |
-| Snapshots | `~/webmon_snapshots/` | `~/webmon_snapshots_dev/` |
-| Repo | `webmon-prod` | `webmon-dev` |
+| `WEBMON_ENV` | `prod` | `dev` adds a DEV badge and `[DEV]` in alerts |
+| `WEBMON_PORT` | `5000` | Web UI port |
+| `WEBMON_HOST` | `0.0.0.0` | Bind address |
+| `WEBMON_CONFIG` | `~/webmon_gui_config.json` | Sites, keywords, Telegram settings |
+| `WEBMON_STATE` | `~/webmon_gui_state.json` | Hashes, history, fired keywords |
+| `WEBMON_SNAPSHOTS` | `~/webmon_snapshots` | Last HTML/text/screenshot per site |
+| `WEBMON_AUTOSTART` | `1` | Start monitoring when the service starts |
 
-They share nothing but the virtualenv, so a risky change can be tried in dev
-without touching live monitoring. **Don't run both against the same site**:
-two instances competing for Tor circuits cause partial fetches on both.
+After editing: `sudo systemctl restart webmon`.
 
-## Install
+A dev instance is the same code in another folder with `WEBMON_ENV=dev`, its
+own port and its own files. Don't point two instances at the same sites: they
+compete for Tor circuits and both get partial loads.
 
-```bash
-cd ~/webmon
-~/webmon-venv/bin/python3 webmon_gui.py
-```
-
-Then open http://localhost:5000
-
-Requirements (already present in `~/webmon-venv`):
-
-```
-pip install flask requests[socks] pysocks beautifulsoup4
-playwright install chromium
-```
-
-## Deploy
-
-Prod is deployed manually, since changes are infrequent.
+## Day to day
 
 ```bash
-cd ~/webmon
-pkill -f "$HOME/webmon/webmon_gui.py"
-cp /path/to/new/webmon_gui.py .
-nohup ~/webmon-venv/bin/python3 webmon_gui.py >> webmon.out 2>&1 &
-sleep 3 && curl -s http://localhost:5000/api/version
+systemctl status webmon          # running?
+journalctl -u webmon -f          # live log
+sudo systemctl restart webmon    # restart
 ```
-
-The last line should report the version you just deployed. If it reports the
-old one, the copy didn't land.
 
 ## How change detection works
 
@@ -70,6 +86,24 @@ Three guards prevent false alarms:
   always means a failed render rather than a mass deletion. The last good copy
   is kept and nothing is alerted.
 - **In-flight lock.** The same URL is never checked by two threads at once.
+- **Minimum content.** A site with a floor (`render_min_blocks`) that comes
+  back with fewer items is treated as a failed load, including on the very
+  first check, so a half-loaded page can never become the baseline.
+- **Format change.** When the way a site is read changes (API mode switched
+  on, a layout profile recognised, new selectors), a fresh baseline is stored
+  quietly instead of alerting on every line.
+
+## Layout profiles
+
+Some site layouts are recognised from the page itself, so adding the URL in
+the GUI is all it takes, even if the site moves to a new onion address.
+
+| Profile | Recognised by | Compared |
+|---|---|---|
+| `inc_news` | INC's Next.js blog ("INC / Blog", post cards) | Victim name + excerpt, one line per post. View counters, dates and photo links are ignored. Waits for at least 5 cards; fewer is a failed load. |
+
+Force one on a site with `"profile": "inc_news"` under `sites`. Profiles are in
+`SITE_PROFILES` in `webmon_gui.py`.
 
 ## Per-site settings
 
@@ -88,6 +122,11 @@ keeps a fix for one site from affecting the others.
 | `use_browser` | `false` for server-rendered sites, skips the browser |
 | `ignore_text` / `ignore_selectors` | Extend the global noise lists |
 | `api_url` | Diff the site's JSON API instead of the page |
+| `api_format` | `inc_list`: one clean line per INC victim from the announcements API |
+| `block_fields` | Build each block from these sub-elements only, joined with ` \| ` |
+| `block_exclude_selectors` | Remove these sub-elements from each block first |
+| `render_min_blocks` | Fewer items than this = failed load, skipped |
+| `profile` | Force a layout profile |
 | `priority` | Escalate every change on this site |
 
 ## JSON API mode
@@ -108,6 +147,15 @@ often lives on a different onion host to the site itself.
 
 Trade-off: no screenshot for API-mode sites, since there's no rendered page.
 
+**INC.** Two INC sites are watched through the API host `incbacg…`: the
+disclosures list (`/api/v1/blog/get/announcements?page=1&perPage=1000`,
+`api_format: inc_list`, the same endpoint ransomware.live uses) and the
+Partnered Health post. With `inc_list` each victim is one line:
+`Name (CC) | published 2026-11-12 | categories | first 300 chars`. Posts not
+yet published show `date not set` (INC uses a year-1111 placeholder), so
+publication shows as that line changing. INC's newer Next.js blog is a
+separate list and is handled by the `inc_news` profile, not the API.
+
 ## Alerting
 
 Three channels, independent by design.
@@ -116,7 +164,8 @@ Three channels, independent by design.
 
 **Priority chat.** Two separate things reach it. A **keyword** match, when a
 watched name appears in new content on any site, which fires once per keyword
-per site. And a **priority site**, flagged with the button on its row, which
+per site. A fired keyword shows a **↺ RESET** button in Keyword Watch to
+re-arm it; removing a keyword also clears its fired history. And a **priority site**, flagged with the button on its row, which
 fires on every change with no keyword involved and no fire-once. If both fire
 on one check, one combined alert is sent.
 
@@ -142,6 +191,9 @@ screenshots by design.
 
 **Telegram rejects the image.** Handled automatically; oversized screenshots
 are resent as documents.
+
+**Service won't start.** `journalctl -u webmon -n 50`. To run it in the
+foreground instead: `sudo systemctl stop webmon && cd ~/webmon && set -a && . ./.env && set +a && .venv/bin/python3 webmon_gui.py`.
 
 **Tor badge red.** The check runs `systemctl is-active tor@default`. A
 differently named unit reports down even while Tor works.

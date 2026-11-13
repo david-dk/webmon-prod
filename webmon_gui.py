@@ -2,16 +2,20 @@
 """
 webmon_gui.py - Web-based GUI for the webmon dark web page monitor.
 
-PRODUCTION build. Runs on port 5000 with its own config, state and snapshot
-files, kept deliberately separate from the dev instance on 5001 so a risky
-change can be tried out without touching live monitoring.
+One code base for prod and dev. Which one this is, the port, and where the
+config / state / snapshots live all come from environment variables (normally
+set in .env next to this file and loaded by the systemd service):
 
-Run:  python3 webmon_gui.py
-Then open http://localhost:5000 in your browser.
+  WEBMON_ENV        prod (default) or dev. dev shows a DEV badge in the UI.
+  WEBMON_PORT       default 5000
+  WEBMON_HOST       default 0.0.0.0
+  WEBMON_CONFIG     default ~/webmon_gui_config.json
+  WEBMON_STATE      default ~/webmon_gui_state.json
+  WEBMON_SNAPSHOTS  default ~/webmon_snapshots
+  WEBMON_AUTOSTART  1 (default) starts monitoring on launch; 0 waits for the button
 
-Requirements (same venv as webmon):
-  pip install flask requests[socks] pysocks beautifulsoup4
-  playwright install chromium   (optional, for screenshots)
+Install / update: see install.sh and update.sh. Requirements: requirements.txt,
+then `playwright install chromium`.
 """
 
 import hashlib
@@ -37,12 +41,25 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.1"
+APP_VERSION = "1.2"
 
 BASE_DIR = Path(__file__).resolve().parent
-CONFIG_FILE = os.path.expanduser("~/webmon_gui_config.json")
-STATE_FILE = os.path.expanduser("~/webmon_gui_state.json")
-SNAPSHOT_DIR = os.path.expanduser("~/webmon_snapshots")
+
+
+def _env(name, default):
+    v = (os.environ.get(name) or "").strip()
+    return v if v else default
+
+
+ENV_NAME = _env("WEBMON_ENV", "prod").lower()
+IS_DEV = ENV_NAME == "dev"
+PORT = int(_env("WEBMON_PORT", "5000"))
+HOST = _env("WEBMON_HOST", "0.0.0.0")
+AUTOSTART = _env("WEBMON_AUTOSTART", "1") not in ("0", "false", "no", "off")
+CONFIG_FILE = os.path.expanduser(_env("WEBMON_CONFIG", "~/webmon_gui_config.json"))
+STATE_FILE = os.path.expanduser(_env("WEBMON_STATE", "~/webmon_gui_state.json"))
+SNAPSHOT_DIR = os.path.expanduser(_env("WEBMON_SNAPSHOTS", "~/webmon_snapshots"))
+APP_LABEL = "DKrypt webmon [DEV]" if IS_DEV else "DKrypt webmon"
 LOG_LINES = deque(maxlen=500)
 
 os.makedirs(SNAPSHOT_DIR, exist_ok=True)
@@ -126,77 +143,34 @@ DEFAULT_CONFIG = {
     #   watch_selectors, text_only, and (extends the global) ignore_text /
     #   ignore_selectors.
     "sites": {
-        # INC Ransom: React SPA that can be very slow over Tor. Return as soon
-        # as the connection commits, then wait patiently for the real list to
-        # render before hashing / screenshotting.
+        # ── INC Ransom disclosures LIST (1.2: API mode) ─────────────────────
+        # The page is a React SPA whose list arrives by XHR from a separate
+        # API host (incbacg…). Rendering it over Tor was a lottery, and the UI
+        # only shows 15 rows, so a new post pushed the oldest one onto page 2,
+        # which read as a removal. 1.2 reads the API directly and asks for
+        # 1000 rows (there were 879 on 13/11/2026), one block per victim.
+        # Same endpoint ransomware.live's INC parser uses.
+        # api_format "inc_list" keeps only name, country, publish status,
+        # categories and the start of the write-up. View counts and other
+        # volatile fields never reach the diff.
         "http://incblog6qu4y4mm4zvw5nrmue6qbwtgjsxpw6b7ixzssu36tsajldoad.onion/blog/disclosures": {
-            "wait_until": "commit",
-            # Each disclosure row is an <a class="announcement__container"> inside
-            # .disclosures__container, so the class exists the moment the FIRST
-            # row (or a shell placeholder) mounts. Waiting for a COUNT of rows
-            # is what proves the list actually populated.
-            "render_wait_selector": ".announcement__container",
-            "render_wait_count_selector": "a.announcement__container",
-            "render_wait_count": 5,
-            # INC's victim names live in <span class="text-white"> inside each
-            # row anchor; spans aren't block tags, so the generic leaf-div
-            # heuristic misses them entirely (a fully loaded page extracted as
-            # ~1 block). Each name span is one block. Scoped to the list so the
-            # right-hand detail pane (changes with selection) can't add noise.
-            "block_selectors": [
-                ".disclosures__container a.announcement__container span.text-white",
-            ],
-            "render_wait_timeout_ms": 60000,
-            "render_delay_ms": 3000,
-            "render_stabilize_timeout_ms": 30000,
-            "goto_timeout_ms": 90000,
-            "render_attempts": 4,             # retry up to 4x until the list actually loads
-            "render_retry_delay_ms": 12000,   # pause between attempts (Tor rate-limits NEWNYM to ~10s)
-            "render_min_blocks": 5,           # a real load has at least this many items
-            "new_circuit_between_attempts": True,  # get a fresh Tor circuit each retry
-            "ignore_text": [
-                "Select an announcement to view it!", "News Disclosures Report",
-                "Blog / Disclosures", "Disclosures", "News", "Report",
-                "INC Ransom", "NULL",
-                "New York", "Los Angeles", "London", "Paris", "Moscow", "Beijing", "Tokyo",
-            ],
+            "api_url": "http://incbacg6bfwtrlzwdbqc55gsfl763s3twdtwhp27dzuik6s6rwdcityd.onion"
+                       "/api/v1/blog/get/announcements?page=1&perPage=1000",
+            "api_format": "inc_list",
+            "render_min_blocks": 100,   # a real response has hundreds; fewer = bad fetch
         },
-        # ── PARTNERED HEALTH disclosure page (dev 1.39) ──────────────────────
-        # The public page is a React SPA whose detail pane loads by XHR. Over
-        # Tor it routinely showed two spinners and nothing else, so webmon
-        # stored a near-empty baseline and then reported the whole page as
-        # "new content" the next time it rendered properly. That is what caused
-        # the false keyword alert on 31/07/2026 - nothing had been published.
-        #
-        # Fix: read the API the page itself calls. Note the API lives on a
-        # DIFFERENT onion host (incbacg…) to the blog (incblog…).
-        # Fields diffed: company, categories, description (the write-up),
-        # proof (the file/thumbnail list), leakAt, createdAt, updatedAt.
-        # updatedAt is the backstop: it moves whenever the record is touched,
-        # so a change in a field we never anticipated still alerts.
+        # ── PARTNERED HEALTH disclosure page ────────────────────────────────
+        # Single post via the same API. Confirmed still live 13/11/2026 (row
+        # 75 of 879, last touched 29/08/2026). updatedAt is the backstop: it
+        # moves whenever INC touches the record. Priority: every change
+        # escalates to the keyword channel + HA webhook.
         "http://incblog6qu4y4mm4zvw5nrmue6qbwtgjsxpw6b7ixzssu36tsajldoad.onion/blog/disclosures/6a6b75a95ae71db30c8b0b19": {
             "api_url": "http://incbacg6bfwtrlzwdbqc55gsfl763s3twdtwhp27dzuik6s6rwdcityd.onion"
                        "/api/v1/blog/get/announcement/6a6b75a95ae71db30c8b0b19",
             "priority": True,
         },
-        # ── INC disclosure LIST via the same API (dev 1.39, OPTIONAL) ────────
-        # Currently commented out because the rendered list works fine since
-        # 1.35 and this path is unverified. Enabling it fixes the pagination
-        # problem at source: the site's own UI requests perPage=15, so when a
-        # new victim is posted the last row drops to page 2 and reads as a
-        # removal. Asking for 50 means nothing falls off.
-        #
-        # Verify first:
-        #   curl -s --socks5-hostname 127.0.0.1:9050 \
-        #     "http://incbacg6bfwtrlzwdbqc55gsfl763s3twdtwhp27dzuik6s6rwdcityd.onion/api/v1/blog/get/announcements?page=1&perPage=50" \
-        #     | head -c 300
-        # If that returns JSON, uncomment the block below. Expect ONE
-        # re-baseline alert on the next check, since the block format changes.
-        #
-        # "http://incblog6qu4y4mm4zvw5nrmue6qbwtgjsxpw6b7ixzssu36tsajldoad.onion/blog/disclosures": {
-        #     "api_url": "http://incbacg6bfwtrlzwdbqc55gsfl763s3twdtwhp27dzuik6s6rwdcityd.onion"
-        #                "/api/v1/blog/get/announcements?page=1&perPage=50",
-        # },
+        # The NEW INC site ("INC | Blog", Next.js, post cards) needs no entry
+        # here: it is recognised from the page itself. See SITE_PROFILES.
         # Interlock: server-rendered PHP, no JS list to wait for; commit is enough.
         "http://ebhmkoohccl45qesdbvrjqtyro2hmhkmh6vkyfyjjzfllm3ix72aqaid.onion/leaks.php": {
             "wait_until": "commit",
@@ -247,6 +221,51 @@ def _acquire_check(url):
 def _release_check(url):
     with _inflight_lock:
         _inflight.discard(url)
+
+
+# 1.2: keyword re-arm. The monitor loop holds its own copy of the state for a
+# whole cycle and writes it back at the end, so a reset written straight to
+# disk mid-cycle would be overwritten. Resets are written to disk now AND
+# queued, and the queue is re-applied to any in-memory copy before it's saved.
+_kw_resets = []          # [(time, keyword_lower or None for all, url or None for all)]
+_kw_resets_lock = threading.Lock()
+
+
+def _apply_kw_reset(state, kw, url):
+    """Remove kw (None = every keyword) from keywords_fired on url (None =
+    every site). Returns how many site entries changed."""
+    changed = 0
+    for u, entry in state.items():
+        if url and u != url:
+            continue
+        fired = entry.get("keywords_fired") or []
+        keep = [] if kw is None else [f for f in fired if f.strip().lower() != kw]
+        if len(keep) != len(fired):
+            entry["keywords_fired"] = keep
+            changed += 1
+    return changed
+
+
+def apply_pending_kw_resets(state, loaded_at):
+    """Re-apply resets made AFTER this state copy was loaded (older ones are
+    already in it, and re-applying them could wipe a keyword that fired again
+    since). Entries older than a day are dropped."""
+    with _kw_resets_lock:
+        _kw_resets[:] = [r for r in _kw_resets if r[0] > time.time() - 86400]
+        pending = [r for r in _kw_resets if r[0] >= loaded_at]
+    for _, kw, url in pending:
+        _apply_kw_reset(state, kw, url)
+
+
+def reset_keyword(kw=None, url=None):
+    """Re-arm a fired keyword (or all of them) so it can alert again."""
+    kwl = kw.strip().lower() if kw else None
+    with _kw_resets_lock:
+        _kw_resets.append((time.time(), kwl, url))
+    state = load_state()
+    n = _apply_kw_reset(state, kwl, url)
+    save_state(state)
+    return n
 
 
 def tor_new_circuit(cfg):
@@ -403,6 +422,21 @@ def effective_cfg(cfg, url):
     if "priority" not in site:
         merged["priority"] = False
 
+    # 1.2: more per-site-only keys. A global value for any of these would
+    # reshape every other site's extraction.
+    for k, empty in (("api_format", ""), ("block_fields", []),
+                     ("block_exclude_selectors", []), ("profile", "")):
+        if k not in site:
+            merged[k] = empty
+
+    # An explicit profile on the site layers the profile's settings UNDER the
+    # site's own overrides (site still wins).
+    prof = SITE_PROFILES.get(site.get("profile") or "")
+    if prof:
+        for k, v in prof["settings"].items():
+            if k not in site:
+                merged[k] = v
+
     return merged
 
 
@@ -490,6 +524,31 @@ def render_page(url, cfg, screenshot_path=None):
                     waited += interval
             except Exception:
                 pass
+
+            # 1.2: profile wait. A site with no count wait of its own may still
+            # be a known layout (e.g. INC's new blog, added by URL in the GUI).
+            # Its loading skeleton is static, so the DOM-settle above can finish
+            # before any post arrives. If the page matches a profile and has
+            # fewer than the profile's rows, wait for them now.
+            if not count_sel:
+                for pname, prof in SITE_PROFILES.items():
+                    pset = prof["settings"]
+                    psel = pset.get("render_wait_count_selector")
+                    pn = int(pset.get("render_wait_count", 0) or 0)
+                    if not psel or pn <= 0:
+                        continue
+                    try:
+                        if not page.query_selector(prof["detect"]):
+                            continue
+                        page.wait_for_function(
+                            "([sel, n]) => document.querySelectorAll(sel).length >= n",
+                            arg=[psel, pn],
+                            timeout=int(pset.get("render_wait_timeout_ms", 60000)),
+                        )
+                        page.wait_for_timeout(1500)   # let the rest of the list land
+                    except Exception:
+                        pass   # bounded; the retry loop + min-blocks guard handle it
+                    break
 
             html = page.content()
 
@@ -600,6 +659,10 @@ def fetch_url(url, cfg):
 ALWAYS_IGNORE_SELECTORS = [
     ".timer_publicated",   # whole "Time till publication:" row (label + timer)
     ".countdown-timer",    # the "2h : 22m" countdown itself (fallback)
+    # 1.2 backstop for INC's new blog if its profile ever stops matching:
+    ".lc-views",                    # "348 views" counter on each post card
+    '[class*="PostCard__Views"]',
+    '[class*="PhotoGallery__Counter"]',   # "1 / 21" image counter
 ]
 
 
@@ -701,10 +764,58 @@ def _api_flatten(node, path, ignore, out):
         out.append(f"{path}: {_api_scalar(path.split('.')[-1], node)}")
 
 
+def _inc_date(ms):
+    """INC's leakAt. Real dates are epoch ms; unpublished posts carry a
+    placeholder in year 1111/1112, which reads as 'date not set'."""
+    try:
+        d = datetime.fromtimestamp(int(ms) / 1000)
+    except Exception:
+        return "date not set"
+    return "date not set" if d.year < 2000 else f"published {d:%Y-%m-%d}"
+
+
+def inc_list_blocks(payload):
+    """One block per INC victim from /announcements:
+    "Name (CC) | published 2026-11-12 | Encrypted, Proof | first 300 chars".
+    Name first so keyword matches and alerts read naturally. Deliberately
+    leaves out views, ids, revenue, updatedAt and the total count, so only a
+    new post, a removal, or an edit to what's shown counts as a change. A post
+    going from 'date not set' to 'published' shows as that row changing."""
+    rows = payload.get("announcements") if isinstance(payload, dict) else payload
+    blocks, seen = [], set()
+    for a in rows or []:
+        if not isinstance(a, dict):
+            continue
+        comp = a.get("company") or {}
+        name = _api_decode(comp.get("company_name") or "").strip() or "(no name)"
+        cc = _api_decode(comp.get("country") or "").strip()
+        cats = ", ".join(_api_decode(c) for c in (a.get("categories") or []))
+        desc = a.get("description") or ""
+        if isinstance(desc, list):
+            desc = " ".join(_api_decode(x) for x in desc)
+        else:
+            desc = _api_decode(desc)
+        desc = _WS_RE.sub(" ", desc).strip()
+        if len(desc) > 300:
+            desc = desc[:300] + "…"
+        parts = [f"{name} ({cc})" if cc else name, _inc_date(a.get("leakAt"))]
+        if cats:
+            parts.append(cats)
+        if desc:
+            parts.append(desc)
+        b = " | ".join(parts)
+        if b not in seen:
+            seen.add(b)
+            blocks.append(b)
+    return blocks
+
+
 def api_blocks(raw, cfg):
     """Turn a stored JSON response into diffable content blocks."""
     if not raw:
         return []
+    if raw.lstrip()[:1] not in ("{", "["):
+        return []   # a stored HTML snapshot from before API mode: no blocks
     try:
         data = json.loads(raw)
     except Exception as e:
@@ -715,6 +826,9 @@ def api_blocks(raw, cfg):
     # biggest source of phantom changes before 1.39.
     if isinstance(data, dict) and "payload" in data:
         data = data["payload"]
+
+    if cfg.get("api_format") == "inc_list":
+        return inc_list_blocks(data)
 
     ignore = {str(k).lower() for k in cfg.get("api_ignore_fields", [])}
     ignore_text = {s.strip().lower() for s in cfg.get("ignore_text", []) if s.strip()}
@@ -744,7 +858,7 @@ def content_blocks(raw, cfg):
     """Blocks for a stored response: JSON in API mode, HTML otherwise."""
     if cfg.get("api_url"):
         return api_blocks(raw, cfg)
-    return segment_blocks(raw, cfg)
+    return segment_blocks(raw, with_profile(cfg, raw))
 
 
 def extract_content(html, cfg):
@@ -753,6 +867,7 @@ def extract_content(html, cfg):
     # (visits) can't move the hash and re-fire a check with an empty diff.
     if cfg.get("api_url"):
         return "\n".join(api_blocks(html, cfg))
+    cfg = with_profile(cfg, html)
     # When a site defines block_selectors, the blocks ARE the content: hash
     # exactly what the diff compares. This keeps the hash stable against page
     # furniture (e.g. INC's per-row view counters) that plain get_text includes.
@@ -813,6 +928,82 @@ def _is_noise_block(text):
     )
 
 
+# ─────────────────────────────────────────────
+# SITE PROFILES (1.2)
+# ─────────────────────────────────────────────
+# A profile is a bundle of per-site settings for a known site LAYOUT,
+# recognised from the page itself rather than from its URL. That way a site
+# that moves to a new onion address keeps working, and you can add it in the
+# GUI without editing any config.
+#
+# Applied automatically when the page matches "detect" and the site has no
+# explicit block_selectors / api_url of its own. Can also be forced with
+# "profile": "<name>" in that site's entry under "sites".
+SITE_PROFILES = {
+    # INC's new blog ("INC | Blog", Next.js + styled-components, Nov 2026).
+    # Each post is <a class="PostCard__Card-…"> with a title (victim name),
+    # an excerpt, and a footer with the date and a view counter. The view
+    # counter ticks on every visit, which is what made the generic extractor
+    # report "changes" every check. Only title + excerpt are compared, joined
+    # into ONE block per post, so a new post is one added line. Class names
+    # carry a build hash suffix (PostCard__Title-sc-4cca6cad-3), so selectors
+    # match the stable prefix only and survive a redeploy.
+    "inc_news": {
+        "label": "INC blog (post cards)",
+        "hint": 'aria-label="Incorporated"',
+        "detect": 'nav[class*="SiteHeader__Nav"] span[aria-label="Incorporated"]',
+        "settings": {
+            "block_selectors": ['a[class*="PostCard__Card"]'],
+            "block_fields": ['[class*="PostCard__Title"]', '[class*="PostCard__Excerpt"]'],
+            "render_wait_count_selector": 'a[class*="PostCard__Card"]',
+            "render_wait_count": 5,
+            "render_wait_timeout_ms": 60000,
+            "render_min_blocks": 5,      # the loading skeleton has 0 cards
+            "render_attempts": 3,
+            "render_retry_delay_ms": 12000,
+            "new_circuit_between_attempts": True,
+        },
+    },
+}
+
+
+def detect_profile(html):
+    """Name of the SITE_PROFILES entry this page matches, or ""."""
+    if not html or html.lstrip()[:1] in ("{", "["):
+        return ""
+    candidates = [n for n, p in SITE_PROFILES.items() if p["hint"] in html]
+    if not candidates:
+        return ""
+    soup = BeautifulSoup(html, "html.parser")
+    for n in candidates:
+        if soup.select_one(SITE_PROFILES[n]["detect"]):
+            return n
+    return ""
+
+
+def with_profile(cfg, html):
+    """cfg with an auto-detected profile applied, if the site doesn't already
+    define its own extraction."""
+    if cfg.get("api_url") or cfg.get("block_selectors") or cfg.get("profile"):
+        return cfg
+    name = detect_profile(html)
+    if not name:
+        return cfg
+    return {**cfg, **SITE_PROFILES[name]["settings"], "profile": name}
+
+
+def format_signature(cfg):
+    """Fingerprint of HOW a site's content is extracted. When it changes (API
+    mode switched on, a profile detected, new selectors) the old baseline is in
+    a different block format, and diffing across it would report the whole
+    page as changed. process_url re-baselines quietly instead."""
+    parts = [cfg.get("api_url") or "", cfg.get("api_format") or "",
+             cfg.get("profile") or "",
+             json.dumps(cfg.get("block_selectors") or []),
+             json.dumps(cfg.get("block_fields") or [])]
+    return hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:12]
+
+
 def segment_blocks(html, cfg):
     """Break a page into meaningful text blocks (posts, rows, paragraphs).
 
@@ -845,10 +1036,27 @@ def segment_blocks(html, cfg):
     # collapse guard need to see.
     block_sels = cfg.get("block_selectors") or []
     if block_sels:
+        fields = cfg.get("block_fields") or []
+        excludes = cfg.get("block_exclude_selectors") or []
         blocks, seen = [], set()
         for sel in block_sels:
             for el in soup.select(sel):
-                text = _WS_RE.sub(" ", el.get_text(separator=" ", strip=True)).strip()
+                for ex in excludes:
+                    for t in el.select(ex):
+                        t.decompose()
+                if fields:
+                    # 1.2: build the block from named parts only (e.g. title +
+                    # excerpt), so footers like view counters never get in.
+                    parts = []
+                    for f in fields:
+                        sub = el.select_one(f)
+                        if sub:
+                            t = _WS_RE.sub(" ", sub.get_text(separator=" ", strip=True)).strip()
+                            if t:
+                                parts.append(t)
+                    text = " | ".join(parts)
+                else:
+                    text = _WS_RE.sub(" ", el.get_text(separator=" ", strip=True)).strip()
                 if (len(text) < 3 or _is_noise_block(text)
                         or text.lower() in ignore_text or text in seen):
                     continue
@@ -1171,6 +1379,10 @@ def process_url(url, cfg, state, manual=False):
     # the render until we get a complete page or run out of attempts. Each retry
     # is a fresh page load, so a transient Tor/render failure gets another shot
     # instead of the whole check being skipped.
+    # 1.2: if the last snapshot was a known layout, use that profile's
+    # settings (retries, floor) from the first attempt.
+    if old_html and not scfg.get("api_url"):
+        scfg = with_profile(scfg, old_html)
     baseline_n = len(content_blocks(old_html, scfg)) if old_html else 0
     floor = int(scfg.get("render_min_blocks", 0))
     expected = max(floor, baseline_n // 2)
@@ -1190,9 +1402,9 @@ def process_url(url, cfg, state, manual=False):
         add_log("INFO", f"{label}: fetched JSON API "
                         f"({len(content_blocks(html, scfg))} fields)")
 
-    for attempt in range(1, attempts + 1):
-        if api_url:
-            break
+    attempt = 0
+    while not api_url and attempt < attempts:
+        attempt += 1
         rendered = False
         if scfg.get("use_browser", True):
             try:
@@ -1204,6 +1416,17 @@ def process_url(url, cfg, state, manual=False):
                 html = fetch_url(url, scfg)
         else:
             html = fetch_url(url, scfg)
+
+        # 1.2: first time a known layout is seen (new site added in the GUI),
+        # pick up its profile so retries and the floor apply to this check.
+        pcfg = with_profile(scfg, html)
+        if pcfg is not scfg:
+            scfg = pcfg
+            floor = int(scfg.get("render_min_blocks", 0))
+            expected = max(floor, baseline_n // 2)
+            attempts = max(attempts, int(scfg.get("render_attempts", 1)))
+            add_log("INFO", f"{label}: recognised layout "
+                            f"'{SITE_PROFILES[scfg['profile']]['label']}'")
 
         got = len(content_blocks(html, scfg))
         # Good enough, or out of attempts, or no baseline to compare against.
@@ -1221,13 +1444,38 @@ def process_url(url, cfg, state, manual=False):
     content = extract_content(html, scfg)
     h = content_hash(content)
     prev = state.get(url) or {}
+    fmt = format_signature(scfg)
 
     now = datetime.now().isoformat(timespec="seconds")
+
+    # 1.2: minimum-content guard. A site with a floor (render_min_blocks) that
+    # came back below it is a failed load: the INC skeleton with no cards, an
+    # API error page, a Tor timeout. Never baseline it and never diff it. This
+    # also covers the FIRST check, which the collapse guard can't (it needs an
+    # existing baseline), so a half-loaded first visit can't become the
+    # baseline and turn the next good load into "53 new posts".
+    got = len(content_blocks(html, scfg))
+    if floor > 0 and got < floor:
+        add_log("WARN", f"{label}: page didn't load fully ({got} items, need at least "
+                        f"{floor}) - skipped this check"
+                        + (" and kept the last good copy" if prev.get("hash") else ""))
+        state[url] = {**prev, "last_checked": now, "status": "error"}
+        return "error"
+
+    # 1.2: extraction format changed since the stored baseline (API mode
+    # switched on, a layout profile recognised, new selectors). Diffing across
+    # formats would flag every line, so store a fresh baseline quietly.
+    if prev.get("hash") and prev.get("fmt") != fmt:
+        save_snapshot(url, html, scfg, do_screenshot=not rendered)
+        state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline"}
+        add_log("INFO", f"{label}: how this site is read has changed, so a fresh baseline "
+                        f"was stored without alerting ({got} items)")
+        return "baseline"
 
     if not prev or "hash" not in prev:
         save_snapshot(url, html, scfg, do_screenshot=not rendered)
         state[url] = {
-            "hash": h, "last_checked": now, "status": "baseline",
+            "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline",
             "history": prev.get("history", []),
             "last_diff": prev.get("last_diff"),
             "last_changed": prev.get("last_changed"),
@@ -1248,7 +1496,7 @@ def process_url(url, cfg, state, manual=False):
         if not diff["added"] and not diff["removed"]:
             save_snapshot(url, html, scfg, do_screenshot=False)
             add_log("INFO", f"No real change for {label} (only page furniture shifted) - not alerting")
-            state[url] = {**prev, "hash": h, "last_checked": now, "status": "ok"}
+            state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "ok"}
             return "ok"
 
         # Collapse guard: the rendered content dropped to almost nothing while
@@ -1325,7 +1573,7 @@ def process_url(url, cfg, state, manual=False):
             fired.extend(k for k, _ in hits)
 
         state[url] = {
-            "hash": h, "last_checked": now, "last_changed": now,
+            "hash": h, "fmt": fmt, "last_checked": now, "last_changed": now,
             "status": "changed", "last_diff": diff, "history": history,
             "keywords_fired": fired,
         }
@@ -1346,6 +1594,7 @@ def monitor_loop():
     global monitor_running
     while monitor_running:
         cfg = load_config()
+        loaded_at = time.time()
         state = load_state()
         paused = set(cfg.get("paused_urls", []))
 
@@ -1370,6 +1619,7 @@ def monitor_loop():
                     entry["status"] = "error"
                     entry["last_checked"] = datetime.now().isoformat(timespec="seconds")
                     state[url] = entry
+            apply_pending_kw_resets(state, loaded_at)
             save_state(state)
 
         interval = cfg.get("interval_seconds", 1800)
@@ -1394,7 +1644,7 @@ HTML_TEMPLATE = r"""
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DKrypt // webmon</title>
+<title>DKrypt // webmon<!--ENV_TITLE--></title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%230a0a0f'/%3E%3Ccircle%20cx='16'%20cy='16'%20r='9'%20fill='none'%20stroke='%2300ff88'%20stroke-width='2'/%3E%3Ccircle%20cx='16'%20cy='16'%20r='3.2'%20fill='%2300ff88'/%3E%3C/svg%3E">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
@@ -1447,6 +1697,12 @@ body::after {
     text-shadow: 0 0 20px var(--green-dim), 0 0 40px var(--green-dim); display:flex; align-items:center; gap:10px; }
 .logo span { color: var(--text-dim); font-weight: 300; }
 
+.dev-badge {
+    font-size: 10px; font-weight: 700; letter-spacing: 2px;
+    color: var(--purple); border: 1px solid var(--purple);
+    border-radius: 4px; padding: 3px 8px; text-shadow: none;
+    background: #aa66ff22;
+}
 .ver { font-size: 10px; color: var(--text-dim); letter-spacing: 1px; font-weight: 400; }
 
 .status-badge {
@@ -1603,6 +1859,7 @@ body::after {
     <div class="header">
         <div class="logo">
             DKrypt<span> webmon_</span>
+            <!--ENV_BADGE-->
             <span class="ver" id="verText"></span>
         </div>
         <div class="controls">
@@ -1945,15 +2202,21 @@ function renderKeywords() {
                 .some(f => f.toLowerCase() === k.toLowerCase()))
             .map(([u]) => nick(u) || u);
         const badge = firedOn.length
-            ? `<span class="url-status changed" title="Already alerted">fired: ${escHtml(firedOn.join(', '))}</span>`
+            ? `<span class="url-status changed" title="Already alerted. It won't alert again on these sites until reset.">fired: ${escHtml(firedOn.join(', '))}</span>`
             : '<span class="url-status ok">watching</span>';
+        const resetBtn = firedOn.length
+            ? `<button class="btn btn-yellow btn-sm" onclick="resetKeyword(${i})" title="Clear the fired flag so this keyword can alert again">↺ RESET</button>`
+            : '';
         return `
             <li class="url-item">
                 <div class="url-info">
                     <div class="url-text" style="color:var(--red);">${escHtml(k)}</div>
                     <div class="url-meta">${badge}</div>
                 </div>
-                <button class="btn btn-red btn-sm" onclick="removeKeyword(${i})">✕</button>
+                <div style="display:flex;gap:6px;">
+                    ${resetBtn}
+                    <button class="btn btn-red btn-sm" onclick="removeKeyword(${i})">✕</button>
+                </div>
             </li>`;
     }).join('');
 }
@@ -1989,9 +2252,19 @@ async function addKeyword() {
     loadConfig();
 }
 
+async function resetKeyword(index) {
+    const kw = (CFG.keywords || [])[index];
+    if (!kw) return;
+    const data = await api('/api/keyword/reset', 'POST', { keyword: kw });
+    if (data.ok) toast('Re-armed: ' + kw + '. It will alert again on the next match.');
+    loadConfig();
+}
+
 async function removeKeyword(index) {
     const kws = (CFG.keywords || []).slice();
     const removed = kws.splice(index, 1);
+    // 1.2: clear its fired history too, so re-adding it later starts fresh.
+    if (removed[0]) await api('/api/keyword/reset', 'POST', { keyword: removed[0] });
     await api('/api/config', 'POST', { keywords: kws });
     toast('Keyword removed: ' + (removed[0] || ''));
     loadConfig();
@@ -2203,7 +2476,12 @@ setInterval(checkTor, 30000);
 
 @app.route("/")
 def index():
-    return render_template_string(HTML_TEMPLATE)
+    page = HTML_TEMPLATE
+    if IS_DEV:
+        page = (page.replace("<!--ENV_TITLE-->", " [DEV]")
+                    .replace("<!--ENV_BADGE-->", '<span class="dev-badge">DEV</span>'))
+    page = page.replace("<!--ENV_TITLE-->", "").replace("<!--ENV_BADGE-->", "")
+    return render_template_string(page)
 
 
 @app.route("/api/version", methods=["GET"])
@@ -2355,7 +2633,7 @@ def site_detail():
 @app.route("/api/telegram/test", methods=["POST"])
 def test_telegram():
     cfg = load_config()
-    ok, detail = send_telegram(cfg, "✅ DKrypt webmon test message - notifications are working!")
+    ok, detail = send_telegram(cfg, f"✅ {APP_LABEL} test message - notifications are working!")
     return jsonify({"ok": ok, "error": detail if not ok else None})
 
 
@@ -2374,6 +2652,20 @@ def test_keyword_chat():
         chat_id=chat,
     )
     return jsonify({"ok": ok, "error": detail if not ok else None})
+
+
+@app.route("/api/keyword/reset", methods=["POST"])
+def keyword_reset():
+    """Re-arm a fired keyword. Body: {"keyword": "bupa"} for one keyword,
+    {} for every keyword; optional "url" limits it to one site."""
+    data = request.json or {}
+    kw = (data.get("keyword") or "").strip() or None
+    url = (data.get("url") or "").strip() or None
+    n = reset_keyword(kw, url)
+    add_log("INFO", f"Keyword re-armed: {kw or 'all keywords'}"
+                    + (f" on {nickname_for(load_config(), url)}" if url else "")
+                    + f" ({n} site{'s' if n != 1 else ''} cleared)")
+    return jsonify({"ok": True, "cleared": n})
 
 
 @app.route("/api/ha/test", methods=["POST"])
@@ -2406,6 +2698,7 @@ def toggle_monitor():
 def check_now():
     def do_check():
         cfg = load_config()
+        loaded_at = time.time()
         state = load_state()
         paused = set(cfg.get("paused_urls", []))
         for url in cfg["urls"]:
@@ -2422,6 +2715,7 @@ def check_now():
                     add_log("INFO", f"[Manual] {nickname_for(cfg, url)}: a check is already running, skipping this one")
             except Exception as e:
                 add_log("ERROR", f"Error checking {nickname_for(cfg, url)}: {e}")
+        apply_pending_kw_resets(state, loaded_at)
         save_state(state)
 
     threading.Thread(target=do_check, daemon=True).start()
@@ -2514,6 +2808,19 @@ if __name__ == "__main__":
     # one with a different block format.
     cfg = load_config()
 
-    check_tor()
-    add_log("INFO", f"DKrypt webmon v{read_version()} started, open http://localhost:5000")
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    # In the background: if Tor is down this can take 30s, and the UI should
+    # be reachable meanwhile (the first check cycle just fails and retries).
+    threading.Thread(target=check_tor, daemon=True).start()
+    add_log("INFO", f"{APP_LABEL} v{read_version()} started, open http://localhost:{PORT}")
+    add_log("INFO", f"Config: {CONFIG_FILE} | State: {STATE_FILE} | Snapshots: {SNAPSHOT_DIR}")
+
+    # 1.2: running as a service means a reboot must bring monitoring back on
+    # its own, not wait for someone to press START.
+    if AUTOSTART and cfg.get("urls"):
+        with monitor_lock:
+            monitor_running = True
+            monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
+            monitor_thread.start()
+        add_log("INFO", "Monitor started automatically (WEBMON_AUTOSTART=1)")
+
+    app.run(host=HOST, port=PORT, debug=False)
