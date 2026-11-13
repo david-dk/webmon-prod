@@ -41,7 +41,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -195,6 +195,9 @@ DEFAULT_CONFIG = {
 
 # How many timestamped change entries to keep per site
 HISTORY_LIMIT = 25
+# 1.5: how many recent check results (up/down) to keep per site for the
+# uptime strip on the Monitored Sites list.
+UPTIME_CHECKS = 20
 # Cap on number of changed blocks surfaced per diff (keeps alerts readable)
 MAX_DIFF_BLOCKS = 40
 # Cap on characters shown per changed block
@@ -1486,6 +1489,7 @@ def process_url(url, cfg, state, manual=False):
             "last_diff": prev.get("last_diff"),
             "last_changed": prev.get("last_changed"),
             "keywords_fired": prev.get("keywords_fired", []),
+            "checks": prev.get("checks", []),
         }
         add_log("INFO", f"Baseline stored for {label} (hash: {h[:12]}…)")
         return "baseline"
@@ -1582,6 +1586,7 @@ def process_url(url, cfg, state, manual=False):
             "hash": h, "fmt": fmt, "last_checked": now, "last_changed": now,
             "status": "changed", "last_diff": diff, "history": history,
             "keywords_fired": fired,
+            "checks": prev.get("checks", []),
         }
         ok, detail = notify_change(cfg, url, diff)
         if ok:
@@ -1594,6 +1599,15 @@ def process_url(url, cfg, state, manual=False):
     add_log("INFO", f"No change: {label} (hash: {h[:12]}…)")
     state[url] = {**prev, "last_checked": now, "status": "ok"}
     return "ok"
+
+
+def record_check(state, url, up):
+    """1.5: append one up/down result to the site's recent-checks strip."""
+    entry = state.get(url) or {}
+    checks = list(entry.get("checks", []))
+    checks.append({"ts": datetime.now().isoformat(timespec="seconds"), "up": bool(up)})
+    entry["checks"] = checks[-UPTIME_CHECKS:]
+    state[url] = entry
 
 
 def monitor_loop():
@@ -1614,7 +1628,8 @@ def monitor_loop():
                 try:
                     if _acquire_check(url):
                         try:
-                            process_url(url, cfg, state, manual=False)
+                            result = process_url(url, cfg, state, manual=False)
+                            record_check(state, url, result != "error")
                         finally:
                             _release_check(url)
                     else:
@@ -1625,6 +1640,7 @@ def monitor_loop():
                     entry["status"] = "error"
                     entry["last_checked"] = datetime.now().isoformat(timespec="seconds")
                     state[url] = entry
+                    record_check(state, url, False)
             apply_pending_kw_resets(state, loaded_at)
             save_state(state)
 
@@ -1797,7 +1813,24 @@ body::after {
 .url-status.paused { background: var(--bg3); color: var(--text-dim); }
 .url-status.priority { background: var(--red-dim); color: var(--red); border: 1px solid var(--red); }
 .url-status.api { background: var(--blue-dim); color: var(--blue); }
-.url-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.url-actions { display: flex; gap: 8px; flex-shrink: 0; justify-content: flex-end; }
+/* 1.5: fixed button widths so rows line up whatever the labels say */
+.url-actions .btn { height: 32px; padding: 0; text-align: center; }
+.url-actions .btn-nick, .url-actions .btn-del { width: 36px; }
+.url-actions .btn-prio { width: 150px; }
+.url-actions .btn-pause { width: 92px; }
+.url-item.paused { opacity: 1; }
+.url-item.paused .url-info, .url-item.paused .uptime,
+.url-item.paused .url-actions .btn:not(.btn-pause) { opacity: 0.5; }
+/* 1.5: uptime strip, last UPTIME_CHECKS checks, oldest left */
+.uptime { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.uptime-bars { display: flex; gap: 2px; }
+.uptime-bars span { width: 8px; height: 20px; border-radius: 1px; background: var(--border); }
+.uptime-bars span.up { background: var(--green); }
+.uptime-bars span.down { background: var(--red); }
+.url-item.paused .uptime-bars span.up, .url-item.paused .uptime-bars span.down { background: #3a3a4a; }
+.uptime-count { font-size: 9px; letter-spacing: 1px; color: var(--text-dim); }
+.uptime-count b { font-weight: 700; }
 
 .log-container { height: 300px; overflow-y: auto; background: var(--bg); border-radius: 4px; padding: 12px; font-size: 12px; line-height: 1.8; }
 .log-container::-webkit-scrollbar, .preview-container::-webkit-scrollbar, .modal-body::-webkit-scrollbar { width: 6px; }
@@ -1895,7 +1928,8 @@ body::after {
     .url-item { flex-wrap: wrap; padding: 10px 4px; }
     .url-info { flex: 1 1 calc(100% - 40px); }
     .url-actions { width: 100%; justify-content: flex-end; }
-    .url-actions .btn { padding: 10px 14px; }
+    .url-actions .btn { height: 40px; }
+    .uptime { width: 100%; }
     .drag-handle { font-size: 20px; padding: 6px; }
     .url-text { font-size: 11px; }
     .url-meta { line-height: 1.9; }
@@ -2143,6 +2177,20 @@ async function loadConfig() {
 }
 
 let DRAGGING = false;
+const UPTIME_CHECKS = 20;
+
+// 1.5: last 20 checks as green/red blocks, oldest left, grey = no data yet.
+function uptimeHtml(s) {
+    const checks = (s.checks || []).slice(-UPTIME_CHECKS);
+    const pad = UPTIME_CHECKS - checks.length;
+    let bars = '<span></span>'.repeat(pad);
+    bars += checks.map(c => `<span class="${c.up ? 'up' : 'down'}" title="${new Date(c.ts).toLocaleString()}: ${c.up ? 'up' : 'down'}"></span>`).join('');
+    const ups = checks.filter(c => c.up).length;
+    const pct = checks.length ? ups / checks.length : 1;
+    const col = !checks.length ? 'var(--text-dim)' : pct >= 0.95 ? 'var(--green)' : pct >= 0.8 ? 'var(--yellow)' : 'var(--red)';
+    const count = checks.length ? `<b style="color:${col}">${ups}/${checks.length}</b> UP` : 'NO CHECKS YET';
+    return `<div class="uptime" title="Last ${UPTIME_CHECKS} checks, oldest on the left"><div class="uptime-bars">${bars}</div><div class="uptime-count">${count}</div></div>`;
+}
 
 function renderUrls() {
     if (DRAGGING) return;   // don't rebuild the list under the user's mouse
@@ -2173,17 +2221,18 @@ function renderUrls() {
                     ${nickHtml}
                     <div class="url-text">${escHtml(url)}</div>
                     <div class="url-meta">
-                        <span class="url-status ${status}">${status}</span>
+                        ${(status === 'ok' || status === 'error') ? '' : `<span class="url-status ${status}">${status}</span>`}
                         ${prio ? '<span class="url-status priority" title="Every change escalates to the keyword channel + HA webhook">\ud83d\udea8 priority</span>' : ''}
                         ${isApi(url) ? '<span class="url-status api" title="Diffed from the site JSON API, not a rendered page">api</span>' : ''}
                         CHECKED: ${lastChecked} &nbsp;|&nbsp; CHANGED: ${lastChanged}
                     </div>
                 </div>
+                ${uptimeHtml(s)}
                 <div class="url-actions">
-                    <button class="btn btn-sm" style="color:var(--purple);border-color:var(--purple);" onclick="editNick(${i})" title="Set nickname">✎</button>
-                    <button class="btn btn-sm ${prio ? 'btn-red' : ''}" style="${prio ? '' : 'color:var(--text-dim);border-color:var(--border);'}" onclick="togglePriority(${i})" title="Escalate every change on this site">${prio ? '\ud83d\udea8 PRIORITY ON' : 'PRIORITY'}</button>
-                    <button class="btn btn-sm ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})">${paused ? 'RESUME' : 'PAUSE'}</button>
-                    <button class="btn btn-red btn-sm" onclick="removeUrl(${i})">✕</button>
+                    <button class="btn btn-sm btn-nick" style="color:var(--purple);border-color:var(--purple);" onclick="editNick(${i})" title="Set nickname">✎</button>
+                    <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" style="${prio ? '' : 'color:var(--text-dim);border-color:var(--border);'}" onclick="togglePriority(${i})" title="Escalate every change on this site">${prio ? '\ud83d\udea8 PRIORITY ON' : 'PRIORITY'}</button>
+                    <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})">${paused ? 'RESUME' : 'PAUSE'}</button>
+                    <button class="btn btn-red btn-sm btn-del" onclick="removeUrl(${i})" aria-label="Remove site">✕</button>
                 </div>
             </li>`;
     }).join('');
@@ -2858,13 +2907,19 @@ def check_now():
             try:
                 if _acquire_check(url):
                     try:
-                        process_url(url, cfg, state, manual=True)
+                        result = process_url(url, cfg, state, manual=True)
+                        record_check(state, url, result != "error")
                     finally:
                         _release_check(url)
                 else:
                     add_log("INFO", f"[Manual] {nickname_for(cfg, url)}: a check is already running, skipping this one")
             except Exception as e:
                 add_log("ERROR", f"Error checking {nickname_for(cfg, url)}: {e}")
+                entry = state.get(url, {})
+                entry["status"] = "error"
+                entry["last_checked"] = datetime.now().isoformat(timespec="seconds")
+                state[url] = entry
+                record_check(state, url, False)
         apply_pending_kw_resets(state, loaded_at)
         save_state(state)
 

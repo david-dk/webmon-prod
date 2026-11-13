@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.5 (2026-11-13)
+
+- Monitored Sites: each site shows its last 20 checks as a strip of green
+  (up) and red (down) blocks, oldest on the left, with an "x/20 UP" count.
+  Tells a site that's been down for hours apart from one that failed a few
+  checks. Starts filling from the first check after updating.
+- The OK / ERROR badge is gone from each site (the strip shows it). CHANGED,
+  BASELINE, PAUSED, PRIORITY and API badges stay.
+- Site buttons have fixed widths, so they line up on every row, including
+  paused sites (RESUME is wider than PAUSE). On paused sites everything but
+  RESUME is dimmed.
+- Manual "Check Now" errors now mark the site as down, same as scheduled checks.
+
 ## v1.4 (2026-11-13)
 
 - Mobile layout: on phones the page uses tighter spacing, bigger buttons,
