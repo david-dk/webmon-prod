@@ -10,7 +10,8 @@
   BASELINE, PAUSED, PRIORITY and API badges stay.
 - Site buttons have fixed widths, so they line up on every row, including
   paused sites (RESUME is wider than PAUSE). On paused sites everything but
-  RESUME is dimmed.
+  RESUME is dimmed. Nickname and PRIORITY buttons now use the dark theme
+  instead of the browser's light grey; PRIORITY ON reads "🚨 PRIORITY".
 - Manual "Check Now" errors now mark the site as down, same as scheduled checks.
 
 ## v1.4 (2026-11-13)
