@@ -1,6 +1,6 @@
 # DKrypt webmon
 
-**v1.2**
+**v1.3**
 
 A self-hosted change monitor for dark web and clearnet pages. It checks each
 page over Tor, works out what actually changed since the last check, and sends
