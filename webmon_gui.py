@@ -1815,9 +1815,14 @@ body::after {
 .url-status.api { background: var(--blue-dim); color: var(--blue); }
 .url-actions { display: flex; gap: 8px; flex-shrink: 0; justify-content: flex-end; }
 /* 1.5: fixed button widths so rows line up whatever the labels say */
-.url-actions .btn { height: 32px; padding: 0; text-align: center; }
+.url-actions .btn { height: 32px; padding: 0; text-align: center; display: inline-flex; align-items: center; justify-content: center; }
 .url-actions .btn-nick, .url-actions .btn-del { width: 36px; }
-.url-actions .btn-prio { width: 150px; }
+.url-actions .btn-nick { background: #aa66ff1a; color: var(--purple); border-color: var(--purple); }
+.url-actions .btn-nick:hover { background: var(--purple); }
+.url-actions .btn-nick:hover svg { stroke: var(--bg); }
+.url-actions .btn-prio { width: 112px; }
+.url-actions .btn-prio:not(.btn-red) { background: var(--bg3); color: #8a8aa0; border-color: #3a3a4a; }
+.url-actions .btn-prio:not(.btn-red):hover { border-color: var(--red); color: var(--red); }
 .url-actions .btn-pause { width: 92px; }
 .url-item.paused { opacity: 1; }
 .url-item.paused .url-info, .url-item.paused .uptime,
@@ -2229,8 +2234,8 @@ function renderUrls() {
                 </div>
                 ${uptimeHtml(s)}
                 <div class="url-actions">
-                    <button class="btn btn-sm btn-nick" style="color:var(--purple);border-color:var(--purple);" onclick="editNick(${i})" title="Set nickname">✎</button>
-                    <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" style="${prio ? '' : 'color:var(--text-dim);border-color:var(--border);'}" onclick="togglePriority(${i})" title="Escalate every change on this site">${prio ? '\ud83d\udea8 PRIORITY ON' : 'PRIORITY'}</button>
+                    <button class="btn btn-sm btn-nick" onclick="editNick(${i})" title="Set nickname" aria-label="Set nickname"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--purple)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z"></path></svg></button>
+                    <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" onclick="togglePriority(${i})" title="Escalate every change on this site">${prio ? '\ud83d\udea8 PRIORITY' : 'PRIORITY'}</button>
                     <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})">${paused ? 'RESUME' : 'PAUSE'}</button>
                     <button class="btn btn-red btn-sm btn-del" onclick="removeUrl(${i})" aria-label="Remove site">✕</button>
                 </div>
