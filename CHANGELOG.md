@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.5.1 (2026-11-13)
+
+- Settings are a 2x2 grid: Check Frequency, Telegram Alerts, Keyword Watch,
+  Wake-Me-Up. Wake-Me-Up is its own card. Cards in a row match height and
+  their buttons line up at the bottom. Phones still show one column.
+- Keyword Watch says that keyword matches are always priority alerts (keyword
+  channel + Home Assistant, once per keyword per site); also on hover.
+- Nickname and PRIORITY site buttons use the dark theme (missed from the
+  v1.5 merge).
+
 ## v1.5 (2026-11-13)
 
 - Monitored Sites: each site shows its last 20 checks as a strip of green
@@ -10,7 +20,8 @@
   BASELINE, PAUSED, PRIORITY and API badges stay.
 - Site buttons have fixed widths, so they line up on every row, including
   paused sites (RESUME is wider than PAUSE). On paused sites everything but
-  RESUME is dimmed.
+  RESUME is dimmed. Nickname and PRIORITY buttons now use the dark theme
+  instead of the browser's light grey; PRIORITY ON reads "🚨 PRIORITY".
 - Manual "Check Now" errors now mark the site as down, same as scheduled checks.
 
 ## v1.4 (2026-11-13)

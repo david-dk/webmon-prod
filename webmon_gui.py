@@ -41,7 +41,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.5"
+APP_VERSION = "1.5.1"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -1743,6 +1743,12 @@ body::after {
 
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
 .grid-full { grid-column: 1 / -1; }
+/* 1.5.1: settings cards in a 2x2 grid; cards in a row match height and the
+   action button sits at the bottom of each card */
+.card-fill { display: flex; flex-direction: column; }
+.card-fill .card-body { flex: 1; display: flex; flex-direction: column; }
+.card-fill .card-body > .btn:last-child { margin-top: auto; }
+.card-note { font-size: 11px; line-height: 1.6; color: var(--text-dim); letter-spacing: 1px; margin-bottom: 14px; }
 
 .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .card-header {
@@ -1815,9 +1821,14 @@ body::after {
 .url-status.api { background: var(--blue-dim); color: var(--blue); }
 .url-actions { display: flex; gap: 8px; flex-shrink: 0; justify-content: flex-end; }
 /* 1.5: fixed button widths so rows line up whatever the labels say */
-.url-actions .btn { height: 32px; padding: 0; text-align: center; }
+.url-actions .btn { height: 32px; padding: 0; text-align: center; display: inline-flex; align-items: center; justify-content: center; }
 .url-actions .btn-nick, .url-actions .btn-del { width: 36px; }
-.url-actions .btn-prio { width: 150px; }
+.url-actions .btn-nick { background: #aa66ff1a; color: var(--purple); border-color: var(--purple); }
+.url-actions .btn-nick:hover { background: var(--purple); }
+.url-actions .btn-nick:hover svg { stroke: var(--bg); }
+.url-actions .btn-prio { width: 112px; }
+.url-actions .btn-prio:not(.btn-red) { background: var(--bg3); color: #8a8aa0; border-color: #3a3a4a; }
+.url-actions .btn-prio:not(.btn-red):hover { border-color: var(--red); color: var(--red); }
 .url-actions .btn-pause { width: 92px; }
 .url-item.paused { opacity: 1; }
 .url-item.paused .url-info, .url-item.paused .uptime,
@@ -2006,7 +2017,7 @@ body::after {
         </div>
 
         <!-- Frequency Card -->
-        <div class="card">
+        <div class="card card-fill">
             <div class="card-header"><span class="card-title">› Check Frequency</span></div>
             <div class="card-body">
                 <div class="form-group">
@@ -2027,12 +2038,12 @@ body::after {
                         <option value="false">Full HTML source</option>
                     </select>
                 </div>
-                <button class="btn btn-blue btn-sm" onclick="checkNow()" style="width:100%;margin-top:8px;">⟳ CHECK NOW</button>
+                <button class="btn btn-blue btn-sm" onclick="checkNow()" style="width:100%;">⟳ CHECK NOW</button>
             </div>
         </div>
 
         <!-- Telegram Card -->
-        <div class="card">
+        <div class="card card-fill">
             <div class="card-header">
                 <span class="card-title">› Telegram Alerts</span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -2054,9 +2065,9 @@ body::after {
         </div>
 
         <!-- Keyword Watch Card -->
-        <div class="card grid-full">
+        <div class="card card-fill">
             <div class="card-header">
-                <span class="card-title">› 🚨 Keyword Watch</span>
+                <span class="card-title" title="Keyword matches are always priority alerts: they go to the keyword channel and fire Home Assistant, once per keyword per site.">› 🚨 Keyword Watch</span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                     <input type="checkbox" id="kwEnabled" onchange="updateKeywordCfg()">
                     <span class="card-title" style="color:var(--red);">Enabled</span>
@@ -2064,7 +2075,7 @@ body::after {
             </div>
             <div class="card-body">
                 <div class="form-group">
-                    <label class="form-label">Keyword Chat ID (separate channel — don't mute this one)</label>
+                    <label class="form-label">Keyword Chat ID (don't mute this one)</label>
                     <input type="text" id="kwChatId" class="form-input" placeholder="-1001234567890" onchange="updateKeywordCfg()">
                 </div>
                 <div class="form-row" style="margin-bottom:16px;">
@@ -2073,23 +2084,30 @@ body::after {
                     </div>
                     <button class="btn btn-red btn-sm" onclick="addKeyword()">+ ADD</button>
                 </div>
+                <div class="card-note">Keyword matches are always <span style="color:var(--red);">priority</span> alerts: sent here and to Home Assistant, once per keyword per site.</div>
                 <ul class="url-list" id="kwList">
                     <li class="empty-state"><div class="icon">🔍</div>No keywords watched</li>
                 </ul>
                 <div id="prioSummary" style="font-size:11px;color:var(--text-dim);letter-spacing:1px;margin-top:14px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:4px;"></div>
                 <button class="btn btn-yellow btn-sm" onclick="testKeywordChat()" style="width:100%;margin-top:14px;">⚡ TEST KEYWORD CHANNEL</button>
-                <div style="border-top:1px solid var(--border);margin:18px 0 14px;"></div>
-                <div class="card-header" style="padding:0 0 12px;background:none;border:none;">
-                    <span class="card-title" style="color:var(--purple);">› 💡 Wake-Me-Up (Home Assistant)</span>
-                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-                        <input type="checkbox" id="haEnabled" onchange="updateKeywordCfg()">
-                        <span class="card-title" style="color:var(--purple);">Enabled</span>
-                    </label>
-                </div>
+            </div>
+        </div>
+
+        <!-- Wake-Me-Up Card (1.5.1: own card in the 2x2 grid) -->
+        <div class="card card-fill">
+            <div class="card-header">
+                <span class="card-title">› 💡 Wake-Me-Up (Home Assistant)</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" id="haEnabled" onchange="updateKeywordCfg()">
+                    <span class="card-title" style="color:var(--purple);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
                 <div class="form-group">
-                    <label class="form-label">HA Webhook URL (fires on keyword match: lights, siren, whatever your automation does)</label>
+                    <label class="form-label">HA Webhook URL</label>
                     <input type="text" id="haWebhookUrl" class="form-input" placeholder="http://homeassistant.local:8123/api/webhook/webmon_keyword" onchange="updateKeywordCfg()">
                 </div>
+                <div class="card-note">Fires on a keyword match or a PRIORITY site change: lights, siren, whatever your automation does.</div>
                 <button class="btn btn-sm" style="width:100%;color:var(--purple);border-color:var(--purple);background:#aa66ff22;" onclick="testHaWebhook()">💡 TEST HA WEBHOOK</button>
             </div>
         </div>
@@ -2229,8 +2247,8 @@ function renderUrls() {
                 </div>
                 ${uptimeHtml(s)}
                 <div class="url-actions">
-                    <button class="btn btn-sm btn-nick" style="color:var(--purple);border-color:var(--purple);" onclick="editNick(${i})" title="Set nickname">✎</button>
-                    <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" style="${prio ? '' : 'color:var(--text-dim);border-color:var(--border);'}" onclick="togglePriority(${i})" title="Escalate every change on this site">${prio ? '\ud83d\udea8 PRIORITY ON' : 'PRIORITY'}</button>
+                    <button class="btn btn-sm btn-nick" onclick="editNick(${i})" title="Set nickname" aria-label="Set nickname"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--purple)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z"></path></svg></button>
+                    <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" onclick="togglePriority(${i})" title="Escalate every change on this site">${prio ? '\ud83d\udea8 PRIORITY' : 'PRIORITY'}</button>
                     <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})">${paused ? 'RESUME' : 'PAUSE'}</button>
                     <button class="btn btn-red btn-sm btn-del" onclick="removeUrl(${i})" aria-label="Remove site">✕</button>
                 </div>
