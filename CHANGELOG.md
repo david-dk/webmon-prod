@@ -1,5 +1,45 @@
 # Changelog
 
+## v1.2 (2026-11-13)
+
+### Deployment
+- Runs as a systemd service (`webmon`): starts on boot, restarts on crash.
+  Previously prod and dev were started by hand and stayed down after a reboot.
+- `install.sh` for first setup (own `.venv`, packages, Chromium, `.env`,
+  service, health check). `--migrate-from-dev` promotes dev's sites, keywords,
+  history and screenshots into prod; `--tidy` moves old copies into
+  `~/webmon-archive/`.
+- `update.sh`: pull, syntax check, restart, confirm version. Takes a tag to
+  switch or roll back.
+- Port, file locations, prod/dev and monitor autostart come from `.env`
+  (`WEBMON_*`), so prod and dev are the same code.
+- Monitoring starts automatically on launch (`WEBMON_AUTOSTART=1`).
+- Tor check runs in the background so the UI is up immediately.
+
+### INC
+- Disclosures list now read from INC's API (`perPage=1000`) with the new
+  `api_format: inc_list`: one line per victim (name, country, publish status,
+  categories, start of write-up). No more 15-row pagination "removals", no
+  render lottery.
+- New INC blog (Next.js, Nov 2026) was alerting on every check because its
+  per-post view counter changes on every visit. New `inc_news` layout profile,
+  recognised from the page itself: compares name + excerpt only, one line per
+  post, waits for the cards to load. View counters added to the global
+  volatile list as a backstop.
+
+### Detection
+- Layout profiles (`SITE_PROFILES`): settings for a known layout applied
+  automatically when the page matches, or forced with `profile`.
+- `block_fields` / `block_exclude_selectors`: build a block from chosen parts.
+- Minimum-content guard: below `render_min_blocks` is a failed load, never
+  baselined or diffed, including on the first check.
+- Quiet re-baseline when the extraction format changes, instead of a
+  whole-page alert.
+
+### Keyword watch
+- ↺ RESET on fired keywords to re-arm them. Removing a keyword clears its
+  fired history. `POST /api/keyword/reset`.
+
 ## v1.1 (2026-08-02)
 
 First production release built from the dev line. Carries everything proven in

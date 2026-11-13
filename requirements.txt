@@ -1,0 +1,5 @@
+flask>=3.0
+requests[socks]>=2.31
+pysocks>=1.7
+beautifulsoup4>=4.12
+playwright>=1.40
