@@ -2,8 +2,9 @@
 #
 # update.sh - pull the latest webmon from GitHub and restart the service.
 #
-#   ./update.sh            update to the latest version on main
-#   ./update.sh v1.2       switch to a tagged version (also how you roll back)
+#   ./update.sh            update to the latest version of the branch you're on
+#                          (main normally; from a tag, goes back to main)
+#   ./update.sh v1.2       switch to a tag or branch (also how you roll back)
 #
 # Your sites, keywords, history and screenshots live outside this folder, and
 # .env is not tracked by git, so an update never touches them.
@@ -33,9 +34,12 @@ say "fetching from GitHub"
 git fetch --tags --quiet origin
 if [ -n "$TARGET" ]; then
   git checkout --quiet "$TARGET"
+  # a branch: bring it up to date too
+  if git symbolic-ref -q HEAD >/dev/null; then git pull --ff-only --quiet origin "$TARGET"; fi
 else
-  git checkout --quiet main
-  git pull --ff-only --quiet origin main
+  BRANCH="$(git symbolic-ref --short -q HEAD || echo main)"
+  git checkout --quiet "$BRANCH"
+  git pull --ff-only --quiet origin "$BRANCH"
 fi
 say "now at $(git log -1 --format='%h %s')"
 
@@ -43,7 +47,7 @@ say "checking the new code is valid Python"
 "$VENV/bin/python3" -c "import ast,sys; ast.parse(open('webmon_gui.py').read())" \
   || die "webmon_gui.py doesn't parse. Service NOT restarted. Roll back: ./update.sh <previous tag>"
 
-if [ "$(sha1sum requirements.txt 2>/dev/null | cut -d" " -f1)" != "$REQ_BEFORE" ]; then
+if [ -f requirements.txt ] && [ "$(sha1sum requirements.txt | cut -d" " -f1)" != "$REQ_BEFORE" ]; then
   say "requirements changed, installing"
   "$VENV/bin/pip" install -q -r requirements.txt
 fi
