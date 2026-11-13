@@ -1865,6 +1865,13 @@ body::after {
     .grid { grid-template-columns: 1fr; }
     .header { flex-direction: column; gap: 16px; }
 }
+
+#kwList { display:flex !important; flex-wrap:wrap; gap:6px; list-style:none; padding:0; }
+#kwList .empty-state { width:100%; }
+.kw-chip { display:inline-flex; align-items:center; gap:4px; padding:3px 4px 3px 10px; border:1px solid var(--border); border-radius:999px; font-size:12px; color:var(--red); line-height:1.4; }
+.kw-chip.fired { border-color:var(--red); background:rgba(255,60,60,0.12); }
+.kw-chip .kw-x { background:none; border:none; color:var(--text-dim); cursor:pointer; font-size:11px; padding:0 4px; }
+.kw-chip .kw-x:hover { color:var(--red); }
 </style>
 </head>
 <body>
@@ -2534,6 +2541,21 @@ async function startTor() {
     const data = await api('/api/tor/start', 'POST');
     if (data.ok) toast('Tor is running'); else toast('Failed to start Tor', 'error');
     checkTor();
+}
+
+
+// Compact keyword chips (replaces the one-per-row list)
+function renderKeywords() {
+    const list = document.getElementById('kwList');
+    const kws = CFG.keywords || [];
+    if (!kws.length) { list.innerHTML = '<li class="empty-state">No keywords watched</li>'; return; }
+    list.innerHTML = kws.map((k, i) => {
+        const firedOn = Object.entries(STATE || {})
+            .filter(([u, s]) => (s.keywords_fired || []).some(f => f.toLowerCase() === k.toLowerCase()))
+            .map(([u]) => nick(u) || u);
+        const tip = firedOn.length ? 'Already alerted on: ' + firedOn.join(', ') : 'Watching';
+        return `<li class="kw-chip${firedOn.length ? ' fired' : ''}" title="${escHtml(tip)}">${escHtml(k)}${firedOn.length ? ' ●' : ''}<button class="kw-x" onclick="removeKeyword(${i})" title="Remove">✕</button></li>`;
+    }).join('');
 }
 
 // Init
