@@ -452,6 +452,12 @@ def render_page(url, cfg, screenshot_path=None):
     # not socks5h://, so normalise it.
     proxy = cfg.get("tor_proxy", "socks5h://127.0.0.1:9050").replace("socks5h", "socks5")
     launch_args = [f"--proxy-server={proxy}"] if is_onion(url) else []
+    if is_onion(url):
+        try:
+            requests.get(url, proxies={"http": cfg["tor_proxy"], "https": cfg["tor_proxy"]},
+                         timeout=120, headers={"User-Agent": "Mozilla/5.0"})
+        except Exception:
+            pass
     with sync_playwright() as p:
         browser = p.chromium.launch(args=launch_args)
         try:
