@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.5.2 (2026-11-14)
+
+- Screenshot Gallery: paused sites move to a small, greyed-out PAUSED row
+  under the active screenshots, each showing the date of its last check.
+  Resuming a site puts it back in the main gallery. The row hides when
+  nothing is paused.
+- Keyword Watch: the "keyword matches are always priority alerts" note is now
+  a hover tooltip on the card title (ⓘ), so the card stays compact.
+- UPDATE button next to the version when GitHub has newer commits (checked
+  every 10 min). It runs update.sh and reloads the page when the app is back.
+  Needs passwordless sudo for `systemctl restart webmon`; if that's missing
+  the button says the exact line to add. Prod only.
+
 ## v1.5.1 (2026-11-13)
 
 - Settings are a 2x2 grid: Check Frequency, Telegram Alerts, Keyword Watch,

@@ -41,7 +41,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -1881,6 +1881,17 @@ body::after {
 .tile.single .tile-shot { height: 420px; object-fit: contain; }
 .tile-noshot { height: 180px; display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 11px; }
 .tile.single .tile-noshot { height: 420px; }
+/* 1.5.2: paused sites sit in a small, greyed row under the active gallery */
+.gallery-paused-wrap { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.gallery-paused-title { font-size: 10px; font-weight: 600; letter-spacing: 2px; color: var(--text-dim); margin-bottom: 10px; }
+.gallery-paused { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.tile.mini .tile-label { padding: 5px 8px; }
+.tile.mini .tile-nick { font-size: 10px; color: var(--text-dim); }
+.tile.mini .tile-date { font-size: 9px; color: var(--text-dim); letter-spacing: 1px; white-space: nowrap; }
+.tile.mini .tile-shot, .tile.mini .tile-noshot { height: 90px; }
+.tile.mini .tile-shot { filter: grayscale(1); opacity: 0.45; transition: opacity 0.15s; }
+.tile.mini:hover { border-color: var(--text-dim); }
+.tile.mini:hover .tile-shot { opacity: 0.8; }
 
 /* Modal */
 .modal-overlay {
@@ -1948,6 +1959,9 @@ body::after {
     .gallery { grid-template-columns: 1fr 1fr !important; gap: 10px; }
     .tile-shot, .tile-noshot { height: 140px; }
     .tile.single .tile-shot, .tile.single .tile-noshot { height: 300px; }
+    .gallery-paused { grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .tile.mini .tile-shot, .tile.mini .tile-noshot { height: 70px; }
+    .tile.mini .tile-date { display: none; }
     .modal-overlay { padding: 0; align-items: stretch; }
     .modal { max-width: none; max-height: 100vh; height: 100%; border-radius: 0; border: none; }
     .modal-close { font-size: 28px; padding: 4px 12px; }
@@ -1965,6 +1979,7 @@ body::after {
             DKrypt<span> webmon_</span>
             <!--ENV_BADGE-->
             <span class="ver" id="verText"></span>
+            <button id="updateBtn" class="btn btn-sm btn-green" style="display:none;padding:3px 10px;font-size:9px;letter-spacing:2px;" onclick="applyUpdate()">UPDATE</button>
         </div>
         <div class="controls">
             <div id="torBadge" class="status-badge stopped" style="cursor:pointer;" onclick="startTor()" title="Click to restart Tor">
@@ -1990,6 +2005,10 @@ body::after {
             <div class="card-body">
                 <div class="gallery" id="gallery">
                     <div class="empty-state"><div class="icon">◉</div>No screenshots yet, run a check first</div>
+                </div>
+                <div class="gallery-paused-wrap" id="galleryPausedWrap" style="display:none;">
+                    <div class="gallery-paused-title">› PAUSED</div>
+                    <div class="gallery-paused" id="galleryPaused"></div>
                 </div>
             </div>
         </div>
@@ -2067,7 +2086,7 @@ body::after {
         <!-- Keyword Watch Card -->
         <div class="card card-fill">
             <div class="card-header">
-                <span class="card-title" title="Keyword matches are always priority alerts: they go to the keyword channel and fire Home Assistant, once per keyword per site.">› 🚨 Keyword Watch</span>
+                <span class="card-title" style="cursor:help;" title="Keyword matches are always priority alerts: sent to the keyword channel and to Home Assistant, once per keyword per site.">› 🚨 Keyword Watch <span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid var(--text-dim);border-radius:50%;font-size:9px;letter-spacing:0;margin-left:6px;">i</span></span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                     <input type="checkbox" id="kwEnabled" onchange="updateKeywordCfg()">
                     <span class="card-title" style="color:var(--red);">Enabled</span>
@@ -2084,7 +2103,6 @@ body::after {
                     </div>
                     <button class="btn btn-red btn-sm" onclick="addKeyword()">+ ADD</button>
                 </div>
-                <div class="card-note">Keyword matches are always <span style="color:var(--red);">priority</span> alerts: sent here and to Home Assistant, once per keyword per site.</div>
                 <ul class="url-list" id="kwList">
                     <li class="empty-state"><div class="icon">🔍</div>No keywords watched</li>
                 </ul>
@@ -2533,6 +2551,10 @@ function renderGallery() {
         });
     }
     const gallery = document.getElementById('gallery');
+    // 1.5.2: paused sites go in their own small, greyed row underneath.
+    const pausedUrls = urls.filter(u => isPaused(u));
+    urls = urls.filter(u => !isPaused(u));
+    renderPausedGallery(pausedUrls);
     if (urls.length === 0) {
         gallery.style.gridTemplateColumns = '1fr';
         gallery.innerHTML = '<div class="empty-state"><div class="icon">◉</div>No screenshots yet, run a check first</div>';
@@ -2553,6 +2575,29 @@ function renderGallery() {
                 <div class="tile-label">
                     <span class="tile-nick">${escHtml(label)}</span>
                     <span class="url-status ${status}" style="margin:0;">${status}</span>
+                </div>
+                ${shot}
+            </div>`;
+    }).join('');
+}
+
+function renderPausedGallery(urls) {
+    const wrap = document.getElementById('galleryPausedWrap');
+    const row = document.getElementById('galleryPaused');
+    if (!urls.length) { wrap.style.display = 'none'; row.innerHTML = ''; return; }
+    wrap.style.display = '';
+    row.innerHTML = urls.map(u => {
+        const s = STATE[u] || {};
+        const label = nick(u) || (u.length > 22 ? u.slice(0,22) + '…' : u);
+        const when = s.last_checked ? new Date(s.last_checked).toLocaleDateString() : 'never';
+        const shot = SHOTS[u]
+            ? `<img class="tile-shot" src="/api/screenshot?url=${encodeURIComponent(u)}" alt="screenshot (paused)">`
+            : `<div class="tile-noshot">no screenshot</div>`;
+        return `
+            <div class="tile mini" onclick="openSite('${encodeURIComponent(u)}')" title="Paused. Screenshot from ${escHtml(when)}">
+                <div class="tile-label">
+                    <span class="tile-nick">${escHtml(label)}</span>
+                    <span class="tile-date">${escHtml(when)}</span>
                 </div>
                 ${shot}
             </div>`;
@@ -2663,6 +2708,44 @@ function renderKeywords() {
     }).join('');
 }
 
+// ─── In-app update (1.5.2) ───
+async function checkUpdate(force) {
+    try {
+        const d = await api('/api/update/check' + (force ? '?force=1' : ''));
+        const btn = document.getElementById('updateBtn');
+        if (d.ok && d.behind > 0) {
+            btn.style.display = '';
+            btn.title = `${d.behind} new commit${d.behind > 1 ? 's' : ''} on ${d.branch}: ${d.latest}`;
+        } else {
+            btn.style.display = 'none';
+        }
+    } catch (e) { /* offline: leave as is */ }
+}
+
+async function applyUpdate() {
+    const btn = document.getElementById('updateBtn');
+    if (!confirm('Update webmon now?\n\n' + (btn.title || '') + '\n\nThe app restarts; monitoring resumes on its own.')) return;
+    const before = (await api('/api/version')).version;
+    const r = await api('/api/update/apply', 'POST');
+    if (!r.ok) { toast(r.error || 'Update failed', 'error'); return; }
+    btn.textContent = 'UPDATING…'; btn.disabled = true;
+    toast('Updating… the page reloads when it\'s back');
+    const started = Date.now();
+    const poll = setInterval(async () => {
+        try {
+            const v = (await api('/api/version')).version;
+            if (v && v !== before) { clearInterval(poll); location.reload(); return; }
+        } catch (e) { /* restarting */ }
+        if (Date.now() - started > 120000) {
+            clearInterval(poll);
+            btn.textContent = 'UPDATE'; btn.disabled = false;
+            let tail = '';
+            try { tail = ((await api('/api/update/log')).log || '').trim().split('\n').slice(-1)[0]; } catch (e) {}
+            toast('Update didn\'t finish: ' + (tail || 'check journalctl -u webmon'), 'error');
+        }
+    }, 2000);
+}
+
 // Init
 loadConfig();
 fetchLog();
@@ -2670,6 +2753,8 @@ checkTor();
 logInterval = setInterval(() => { fetchLog(); }, 5000);
 setInterval(loadConfig, 15000);
 setInterval(checkTor, 30000);
+checkUpdate();
+setInterval(checkUpdate, 600000);
 </script>
 </body>
 </html>
@@ -2684,6 +2769,95 @@ def index():
                     .replace("<!--ENV_BADGE-->", '<span class="dev-badge">DEV</span>'))
     page = page.replace("<!--ENV_TITLE-->", "").replace("<!--ENV_BADGE-->", "")
     return render_template_string(page)
+
+
+# ─────────────────────────────────────────────
+# 1.5.2: in-app update (runs update.sh)
+# ─────────────────────────────────────────────
+UPDATE_SCRIPT = BASE_DIR / "update.sh"
+UPDATE_LOG = BASE_DIR / ".update.log"
+_update_cache = {"at": 0, "data": None}
+_update_lock = threading.Lock()
+
+
+def _git(*args, timeout=60):
+    r = subprocess.run(["git", "-C", str(BASE_DIR), *args],
+                       capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip() or "git failed")
+    return r.stdout.strip()
+
+
+def update_status(force=False):
+    """Is there a newer commit on GitHub for the branch we're on? Cached 10 min."""
+    with _update_lock:
+        if not force and _update_cache["data"] and time.time() - _update_cache["at"] < 600:
+            return _update_cache["data"]
+        try:
+            branch = _git("symbolic-ref", "--short", "-q", "HEAD", timeout=10) or "main"
+        except Exception:
+            branch = "main"
+        try:
+            _git("fetch", "--quiet", "origin", branch, timeout=60)
+            behind = int(_git("rev-list", "--count", f"HEAD..origin/{branch}", timeout=10) or 0)
+            latest = _git("log", "-1", "--format=%s", f"origin/{branch}", timeout=10) if behind else ""
+            data = {"ok": True, "branch": branch, "behind": behind, "latest": latest}
+        except Exception as e:
+            data = {"ok": False, "branch": branch, "behind": 0, "error": str(e)[:300]}
+        _update_cache.update(at=time.time(), data=data)
+        return data
+
+
+def _restart_allowed():
+    """update.sh restarts the service with sudo; check it can do that without a password."""
+    import shutil
+    sc = shutil.which("systemctl") or "/usr/bin/systemctl"
+    try:
+        r = subprocess.run(["sudo", "-n", "-l", sc, "restart", "webmon"],
+                           capture_output=True, text=True, timeout=10)
+        return r.returncode == 0, sc
+    except Exception:
+        return False, sc
+
+
+@app.route("/api/update/check", methods=["GET"])
+def update_check():
+    return jsonify({**update_status(force=request.args.get("force") == "1"),
+                    "version": read_version()})
+
+
+@app.route("/api/update/apply", methods=["POST"])
+def update_apply():
+    if IS_DEV:
+        return jsonify({"ok": False, "error": "Updates from the app are for prod only. Use update.sh."})
+    if not UPDATE_SCRIPT.exists():
+        return jsonify({"ok": False, "error": "update.sh not found"})
+    try:
+        if _git("status", "--porcelain", "--untracked-files=no", timeout=10):
+            return jsonify({"ok": False, "error": "Local edits on the server. Run: git status"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"git: {e}"})
+    allowed, sc = _restart_allowed()
+    if not allowed:
+        user = os.environ.get("USER") or subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+        return jsonify({"ok": False, "error": (
+            "Can't restart the service without a password. On the server run: "
+            f"echo '{user} ALL=(root) NOPASSWD: {sc} restart webmon' | sudo tee /etc/sudoers.d/webmon-update")})
+    add_log("INFO", f"Update requested from the app (v{read_version()}), running update.sh")
+    # Own session so it outlives this process when update.sh restarts the service.
+    with open(UPDATE_LOG, "w") as log:
+        subprocess.Popen(["bash", str(UPDATE_SCRIPT)], cwd=str(BASE_DIR),
+                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    _update_cache["data"] = None
+    return jsonify({"ok": True})
+
+
+@app.route("/api/update/log", methods=["GET"])
+def update_log():
+    try:
+        return jsonify({"log": UPDATE_LOG.read_text(errors="replace")[-4000:]})
+    except Exception:
+        return jsonify({"log": ""})
 
 
 @app.route("/api/version", methods=["GET"])
