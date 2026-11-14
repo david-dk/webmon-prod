@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.5.6 (2026-11-14)
+
+- Clicking a site shows the screenshots from its last 3 changes side by side
+  (newest first), so you can compare them visually. Click one to open it full
+  size. Older ones are deleted as new changes come in; removing a site deletes
+  its screenshots too. Starts collecting from the next change.
+- The UPDATE and ⟳ buttons next to the version now look like the other buttons.
+
 ## v1.5.5 (2026-11-14)
 
 - ⟳ button next to the version checks GitHub for updates straight away,

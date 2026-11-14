@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -41,7 +42,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.6"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -641,6 +642,48 @@ def load_text_snapshot(url):
 
 def has_screenshot(url):
     return os.path.exists(os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png"))
+
+
+# 1.5.6: keep the screenshots from the last few changes per site, so a change
+# can be compared visually as well as by text. Oldest are purged as new ones
+# arrive. Stored under SNAPSHOT_DIR/history/<site hash>/<timestamp>.png.
+SHOT_HISTORY = 3
+_SHOT_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.png$")
+
+
+def shot_history_dir(url):
+    return os.path.join(SNAPSHOT_DIR, "history", url_to_filename(url))
+
+
+def archive_screenshot(url, ts):
+    """Copy the current screenshot into this site's history and purge old ones.
+
+    Skips a screenshot that wasn't taken this check (a failed render leaves the
+    previous image in place), so a history entry is never a stale picture.
+    """
+    src = os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png")
+    try:
+        if not os.path.exists(src) or time.time() - os.path.getmtime(src) > 900:
+            return
+        d = shot_history_dir(url)
+        os.makedirs(d, exist_ok=True)
+        shutil.copy2(src, os.path.join(d, ts.replace(":", "-") + ".png"))
+        for old in sorted(f for f in os.listdir(d) if _SHOT_NAME_RE.match(f))[:-SHOT_HISTORY]:
+            os.remove(os.path.join(d, old))
+    except Exception as e:
+        add_log("WARN", f"Could not keep screenshot history for {url}: {e}")
+
+
+def list_shot_history(url):
+    """Newest first: [{"file": name, "ts": iso timestamp}]."""
+    d = shot_history_dir(url)
+    if not os.path.isdir(d):
+        return []
+    out = []
+    for f in sorted((f for f in os.listdir(d) if _SHOT_NAME_RE.match(f)), reverse=True):
+        day, clock = f[:-4].split("T")
+        out.append({"file": f, "ts": f"{day}T{clock.replace('-', ':')}"})
+    return out[:SHOT_HISTORY]
 
 
 # ─────────────────────────────────────────────
@@ -1494,6 +1537,7 @@ def process_url(url, cfg, state, manual=False):
             "keywords_fired": prev.get("keywords_fired", []),
             "checks": prev.get("checks", []),
         }
+        archive_screenshot(url, now)
         add_log("INFO", f"Baseline stored for {label} (hash: {h[:12]}…)")
         return "baseline"
 
@@ -1527,6 +1571,7 @@ def process_url(url, cfg, state, manual=False):
             return "error"
 
         save_snapshot(url, html, scfg, do_screenshot=not rendered)
+        archive_screenshot(url, now)
 
         history = list(prev.get("history", []))
         history.insert(0, {"ts": now, "added": diff["added"],
@@ -1917,6 +1962,16 @@ body::after {
 .modal-close:hover { color: var(--red); }
 .modal-body { padding: 18px; overflow-y: auto; }
 .modal-shot { width: 100%; border: 1px solid var(--border); border-radius: 4px; margin-bottom: 18px; }
+/* 1.5.6: screenshots from the last few changes, side by side */
+.shot-hist { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 18px; }
+.shot-hist a { display: block; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: #0d0d12; text-decoration: none; }
+.shot-hist a:hover { border-color: var(--green); }
+.shot-hist img { width: 100%; height: 260px; object-fit: cover; object-position: top; display: block; }
+.shot-hist span { display: block; padding: 6px 8px; font-size: 10px; letter-spacing: 1px; color: var(--text-dim); background: var(--bg3); }
+.shot-hist span.now { color: var(--green); }
+@media (max-width: 768px) { .shot-hist { grid-template-columns: 1fr; } }
+/* 1.5.6: header buttons look like every other button (no logo glow/size) */
+.logo .btn { text-shadow: none; }
 
 .diff-block { margin-bottom: 18px; }
 .diff-title { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--text-dim); margin-bottom: 8px; }
@@ -1987,8 +2042,8 @@ body::after {
             DKrypt<span> webmon_</span>
             <!--ENV_BADGE-->
             <span class="ver" id="verText"></span>
-            <button id="updateBtn" class="btn btn-sm btn-green" style="display:none;padding:3px 10px;font-size:9px;letter-spacing:2px;" onclick="applyUpdate()">UPDATE</button>
-            <button id="checkUpdBtn" class="btn btn-sm" style="padding:3px 8px;font-size:11px;color:var(--text-dim);border-color:var(--border);" onclick="checkUpdateNow()" title="Check GitHub for updates now">⟳</button>
+            <button id="updateBtn" class="btn btn-sm btn-green" style="display:none;" onclick="applyUpdate()">UPDATE</button>
+            <button id="checkUpdBtn" class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="checkUpdateNow()" title="Check GitHub for updates now">⟳</button>
         </div>
         <div class="controls">
             <div id="torBadge" class="status-badge stopped" style="cursor:pointer;" onclick="startTor()" title="Click to restart Tor">
@@ -2650,7 +2705,18 @@ async function openSite(encUrl) {
 
     const data = await api('/api/site?url=' + encodeURIComponent(url));
     let html = '';
-    if (data.has_screenshot) {
+    const shots = data.shot_history || [];
+    if (shots.length) {
+        // 1.5.6: screenshots from the last few changes, newest first.
+        // Click one to open it full size in a new tab.
+        html += '<div class="diff-title" style="color:var(--green);">Screenshots at the last ' + shots.length + ' change' + (shots.length > 1 ? 's' : '') + '</div>';
+        html += '<div class="shot-hist">' + shots.map((s, i) => {
+            const src = `/api/screenshot?url=${encodeURIComponent(url)}&shot=${encodeURIComponent(s.file)}`;
+            return `<a href="${src}" target="_blank" rel="noopener" title="Open full size">
+                <img src="${src}" alt="screenshot ${escHtml(s.ts)}" loading="lazy">
+                <span class="${i === 0 ? 'now' : ''}">${i === 0 ? 'LATEST · ' : ''}${escHtml(new Date(s.ts).toLocaleString())}</span></a>`;
+        }).join('') + '</div>';
+    } else if (data.has_screenshot) {
         html += `<img class="modal-shot" src="/api/screenshot?url=${encodeURIComponent(url)}&t=${Date.now()}" alt="screenshot">`;
     }
     html += '<div style="font-size:11px;color:var(--text-dim);letter-spacing:1px;margin-bottom:14px;word-break:break-all;">' + escHtml(url) + '</div>';
@@ -2980,6 +3046,7 @@ def remove_url():
         state = load_state()
         state.pop(removed, None)
         save_state(state)
+        shutil.rmtree(shot_history_dir(removed), ignore_errors=True)
         add_log("INFO", f"Site removed: {removed}")
     return jsonify({"ok": True})
 
@@ -3057,6 +3124,7 @@ def site_detail():
         "last_diff": s.get("last_diff"),
         "history": s.get("history", []),
         "has_screenshot": has_screenshot(url),
+        "shot_history": list_shot_history(url),
         "paused": url in cfg.get("paused_urls", []),
     })
 
@@ -3183,7 +3251,14 @@ def get_snapshot():
 def get_screenshot():
     from flask import send_file
     url = request.args.get("url", "")
-    path = os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png")
+    shot = request.args.get("shot", "")
+    if shot:
+        # 1.5.6: one of the kept screenshots; name is validated, never a path
+        if not _SHOT_NAME_RE.match(shot):
+            return "Bad screenshot name.", 400
+        path = os.path.join(shot_history_dir(url), shot)
+    else:
+        path = os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png")
     if os.path.exists(path):
         return send_file(path, mimetype="image/png")
     return "No screenshot available yet.", 404
