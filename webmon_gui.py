@@ -41,7 +41,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -1822,6 +1822,9 @@ body::after {
 .url-actions { display: flex; gap: 8px; flex-shrink: 0; justify-content: flex-end; }
 /* 1.5: fixed button widths so rows line up whatever the labels say */
 .url-actions .btn { height: 32px; padding: 0; text-align: center; display: inline-flex; align-items: center; justify-content: center; }
+/* 1.5.4: breathing room between address, uptime strip and buttons */
+.url-item { gap: 28px; }
+.url-item .drag-handle { margin-right: -16px; }
 /* 1.5.3: icon-only site buttons, 32px squares, labels on hover */
 .url-actions .btn { width: 32px; }
 .url-actions .btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
@@ -1948,7 +1951,8 @@ body::after {
     .form-row { flex-direction: column; align-items: stretch; gap: 8px; }
     .form-row .btn { width: 100%; padding: 12px; }
     .form-input, .form-select { font-size: 16px; }
-    .url-item { flex-wrap: wrap; padding: 10px 4px; }
+    .url-item { flex-wrap: wrap; padding: 10px 4px; gap: 10px; }
+    .url-item .drag-handle { margin-right: 0; }
     .url-info { flex: 1 1 calc(100% - 40px); }
     .url-actions { width: 100%; justify-content: flex-end; }
     .url-actions .btn { height: 40px; width: 40px; }
