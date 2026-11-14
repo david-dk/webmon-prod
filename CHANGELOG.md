@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.5.4 (2026-11-14)
+
+- More space between a site's address, its uptime strip and its buttons.
+
 ## v1.5.3 (2026-11-14)
 
 - Site buttons are now four small icons (edit, priority bell, pause/play,
