@@ -41,7 +41,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -1822,14 +1822,15 @@ body::after {
 .url-actions { display: flex; gap: 8px; flex-shrink: 0; justify-content: flex-end; }
 /* 1.5: fixed button widths so rows line up whatever the labels say */
 .url-actions .btn { height: 32px; padding: 0; text-align: center; display: inline-flex; align-items: center; justify-content: center; }
-.url-actions .btn-nick, .url-actions .btn-del { width: 36px; }
+/* 1.5.3: icon-only site buttons, 32px squares, labels on hover */
+.url-actions .btn { width: 32px; }
+.url-actions .btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .url-actions .btn-nick { background: #aa66ff1a; color: var(--purple); border-color: var(--purple); }
-.url-actions .btn-nick:hover { background: var(--purple); }
-.url-actions .btn-nick:hover svg { stroke: var(--bg); }
-.url-actions .btn-prio { width: 112px; }
+.url-actions .btn-nick:hover { background: var(--purple); color: var(--bg); }
 .url-actions .btn-prio:not(.btn-red) { background: var(--bg3); color: #8a8aa0; border-color: #3a3a4a; }
 .url-actions .btn-prio:not(.btn-red):hover { border-color: var(--red); color: var(--red); }
-.url-actions .btn-pause { width: 92px; }
+.url-actions .btn-prio.btn-red svg { fill: currentColor; }
+.url-actions .btn-del { background: #ff33661a; border-color: #ff336680; }
 .url-item.paused { opacity: 1; }
 .url-item.paused .url-info, .url-item.paused .uptime,
 .url-item.paused .url-actions .btn:not(.btn-pause) { opacity: 0.5; }
@@ -1950,7 +1951,7 @@ body::after {
     .url-item { flex-wrap: wrap; padding: 10px 4px; }
     .url-info { flex: 1 1 calc(100% - 40px); }
     .url-actions { width: 100%; justify-content: flex-end; }
-    .url-actions .btn { height: 40px; }
+    .url-actions .btn { height: 40px; width: 40px; }
     .uptime { width: 100%; }
     .drag-handle { font-size: 20px; padding: 6px; }
     .url-text { font-size: 11px; }
@@ -2214,6 +2215,14 @@ async function loadConfig() {
 
 let DRAGGING = false;
 const UPTIME_CHECKS = 20;
+// 1.5.3: site button icons (stroke = currentColor, so hover colours follow)
+const ICONS = {
+    pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>',
+    bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>',
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+};
 
 // 1.5: last 20 checks as green/red blocks, oldest left, grey = no data yet.
 function uptimeHtml(s) {
@@ -2265,10 +2274,10 @@ function renderUrls() {
                 </div>
                 ${uptimeHtml(s)}
                 <div class="url-actions">
-                    <button class="btn btn-sm btn-nick" onclick="editNick(${i})" title="Set nickname" aria-label="Set nickname"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--purple)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z"></path></svg></button>
-                    <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" onclick="togglePriority(${i})" title="Escalate every change on this site">${prio ? '\ud83d\udea8 PRIORITY' : 'PRIORITY'}</button>
-                    <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})">${paused ? 'RESUME' : 'PAUSE'}</button>
-                    <button class="btn btn-red btn-sm btn-del" onclick="removeUrl(${i})" aria-label="Remove site">✕</button>
+                    <button class="btn btn-sm btn-nick" onclick="editNick(${i})" title="Set nickname" aria-label="Set nickname">${ICONS.pen}</button>
+                    <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" onclick="togglePriority(${i})" title="${prio ? 'Priority ON: every change escalates. Click to turn off' : 'Priority off. Click to escalate every change on this site'}" aria-label="${prio ? 'Turn priority off' : 'Turn priority on'}" aria-pressed="${prio}">${ICONS.bell}</button>
+                    <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})" title="${paused ? 'Resume' : 'Pause'}" aria-label="${paused ? 'Resume' : 'Pause'}">${paused ? ICONS.play : ICONS.pause}</button>
+                    <button class="btn btn-red btn-sm btn-del" onclick="removeUrl(${i})" title="Remove site" aria-label="Remove site">${ICONS.trash}</button>
                 </div>
             </li>`;
     }).join('');
@@ -2434,7 +2443,7 @@ function renderPrioritySummary() {
     if (!el) return;
     const prio = priorityUrls();
     if (!prio.length) {
-        el.innerHTML = 'This channel also receives <span style="color:var(--red);">PRIORITY SITE</span> alerts. None set. Turn one on with the PRIORITY button on a site above.';
+        el.innerHTML = 'This channel also receives <span style="color:var(--red);">PRIORITY SITE</span> alerts. None set. Turn one on with the bell button on a site.';
         return;
     }
     const names = prio.map(u => escHtml(nick(u) || u)).join(', ');

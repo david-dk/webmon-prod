@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.5.3 (2026-11-14)
+
+- Site buttons are now four small icons (edit, priority bell, pause/play,
+  remove) with labels on hover, about half the width they were, so addresses
+  get more room. The bell fills red when priority is on.
+
 ## v1.5.2 (2026-11-14)
 
 - Screenshot Gallery: paused sites move to a small, greyed-out PAUSED row
