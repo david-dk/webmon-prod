@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.5.5 (2026-11-14)
+
+- ⟳ button next to the version checks GitHub for updates straight away,
+  instead of waiting for the 10-minute check. Shows "Up to date" or brings
+  up the UPDATE button.
+- Interlock: the "INTERLOCK" heading no longer shows as added/removed noise.
+
 ## v1.5.4 (2026-11-14)
 
 - More space between a site's address, its uptime strip and its buttons.

@@ -41,7 +41,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.5.5"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -172,8 +172,11 @@ DEFAULT_CONFIG = {
         # The NEW INC site ("INC | Blog", Next.js, post cards) needs no entry
         # here: it is recognised from the page itself. See SITE_PROFILES.
         # Interlock: server-rendered PHP, no JS list to wait for; commit is enough.
+        # The "INTERLOCK" heading block flickers in/out between renders, so it
+        # is ignored (exact whole-block match only; victim entries still show).
         "http://ebhmkoohccl45qesdbvrjqtyro2hmhkmh6vkyfyjjzfllm3ix72aqaid.onion/leaks.php": {
             "wait_until": "commit",
+            "ignore_text": ["INTERLOCK"],
         },
         # Qilin: server-rendered PHP (Yii), names present in initial HTML, so no
         # count-wait/retry needed. But the victim NAME is <a class="item_box-title">
@@ -1985,6 +1988,7 @@ body::after {
             <!--ENV_BADGE-->
             <span class="ver" id="verText"></span>
             <button id="updateBtn" class="btn btn-sm btn-green" style="display:none;padding:3px 10px;font-size:9px;letter-spacing:2px;" onclick="applyUpdate()">UPDATE</button>
+            <button id="checkUpdBtn" class="btn btn-sm" style="padding:3px 8px;font-size:11px;color:var(--text-dim);border-color:var(--border);" onclick="checkUpdateNow()" title="Check GitHub for updates now">⟳</button>
         </div>
         <div class="controls">
             <div id="torBadge" class="status-badge stopped" style="cursor:pointer;" onclick="startTor()" title="Click to restart Tor">
@@ -2733,6 +2737,29 @@ async function checkUpdate(force) {
             btn.style.display = 'none';
         }
     } catch (e) { /* offline: leave as is */ }
+}
+
+// 1.5.5: check GitHub right now instead of waiting for the 10-min poll
+async function checkUpdateNow() {
+    const b = document.getElementById('checkUpdBtn');
+    b.disabled = true; b.textContent = '…';
+    try {
+        const d = await api('/api/update/check?force=1');
+        const btn = document.getElementById('updateBtn');
+        if (d.ok && d.behind > 0) {
+            btn.style.display = '';
+            btn.title = `${d.behind} new commit${d.behind > 1 ? 's' : ''} on ${d.branch}: ${d.latest}`;
+            toast(`Update available: ${d.latest || d.behind + ' new commit(s)'}`);
+        } else if (d.ok) {
+            btn.style.display = 'none';
+            toast('Up to date');
+        } else {
+            toast('Update check failed: ' + (d.error || 'unknown error'), 'error');
+        }
+    } catch (e) {
+        toast('Update check failed', 'error');
+    }
+    b.disabled = false; b.textContent = '⟳';
 }
 
 async function applyUpdate() {
