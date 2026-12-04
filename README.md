@@ -176,7 +176,7 @@ rather than Tor. The payload carries `event` (`keyword`, `priority`,
 `matches`, `added`, `removed` and `time`, so an automation can announce what
 happened.
 
-**Discord (1.6).** Optional, configured in the Discord card. Setup steps are in
+**Discord (1.6).** Optional, configured under ⚙ › Discord. Setup steps are in
 [DISCORD_SETUP.md](DISCORD_SETUP.md). Only the main webhook is required; the
 others fall back to it.
 

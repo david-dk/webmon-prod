@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.6.1 (2026-12-04)
+
+- All settings (check frequency, Telegram, keywords, Home Assistant, Discord,
+  Discord bot) moved into a ⚙ popup with a tab for each. A green dot on a tab
+  means it's switched on. Full screen on phones.
+- ⟳ CHECK button in the header (icon only on phones).
+- Discord site down / back alerts show the last 20 checks as green and red
+  squares, like the dashboard. The status board shows the last 10 per site.
+
 ## v1.6.0 (2026-12-04)
 
 - Discord alerts, set up in the new Discord card (see DISCORD_SETUP.md):

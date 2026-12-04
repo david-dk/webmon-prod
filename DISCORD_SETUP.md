@@ -16,7 +16,7 @@ A webhook is a secret URL that lets webmon post into one channel. Only the **mai
 
 Suggested channels:
 
-| Channel | Type | Webhook field in the Discord card | What lands there |
+| Channel | Type | Webhook field (⚙ › Discord) | What lands there |
 |---|---|---|---|
 | `#leak-alerts` | Forum (or Text) | Main webhook | Change alerts with screenshot and victim cards |
 | `#keyword-hits` | Text | Keyword / priority / seizure webhook | Keyword matches, priority-site updates and seizure alerts, with a role ping |
@@ -33,7 +33,7 @@ A **Forum** channel for `#leak-alerts` is the best option: each threat actor get
 2. Go to **Integrations**, then **Webhooks**, then **New Webhook**.
 3. Optionally rename it and give it an avatar.
 4. Click **Copy Webhook URL**. It looks like `https://discord.com/api/webhooks/1234.../AbCd...`
-5. Paste it into the matching field in webmon's **Discord Alerts** card on the dashboard. The box turns green when the URL format is valid.
+5. Paste it into the matching field in webmon under **⚙ › Discord**. The box turns green when the URL format is valid.
 
 Treat webhook URLs like passwords. Anyone who has one can post to that channel. If one leaks, delete it in the same Integrations screen and make a new one.
 
@@ -46,7 +46,7 @@ Treat webhook URLs like passwords. Anyone who has one can post to that channel. 
 
 ## 5. Turn it on and test
 
-In the **Discord Alerts** card:
+Under **⚙ › Discord**:
 
 1. Tick **Enabled**.
 2. Click **Test main**, **Test keyword ping** and **Test ops**.
@@ -87,7 +87,7 @@ Site names autocomplete from your nicknames.
    - Click **Reset Token**, then **Copy**. This is the bot token. You only see it once; reset it again if you lose it.
    - Leave all three "Privileged Gateway Intents" **off**. The bot doesn't need them.
    - Optional: turn off **Public Bot** so nobody else can add it to their server.
-4. In webmon's **Discord Bot** card:
+4. In webmon under **⚙ › Discord Bot**:
    - Paste the token into **Bot token**.
    - Right-click your server icon in Discord, choose **Copy Server ID**, and paste it into **Server ID**. Commands then appear instantly and only work in your server.
    - Optional: put the `IR-Team` role ID in **Allowed role ID** so only that role can run commands.
@@ -101,8 +101,8 @@ If the pill says "not installed", run `./update.sh` again (it installs `requirem
 
 - **Change alert** (green, or amber for removals only): nickname, `+N new · -N removed`, a diff block, the URL, when the previous change was, and a screenshot preview. The full-page PNG is attached when it fits. Each new victim gets its own card (up to 9). Cards that contain a watched keyword are red. Long diffs come with a `changes.txt` attachment.
 - **Keyword match / priority site updated** (red, pings your role): the keyword and the line it was found in, or the full change for a priority site, plus a screenshot. Fires alongside the Telegram keyword chat and the Home Assistant webhook.
-- **Possible seizure** (blue, pings your role, also goes to Telegram and Home Assistant): sent when a site starts showing law-enforcement wording. It works even though seizure pages are tiny and would otherwise be skipped as "didn't load fully". Edit the phrases in the Discord card.
-- **Site down / back**: after N failed checks in a row (default 3), then a recovery alert with the downtime.
+- **Possible seizure** (blue, pings your role, also goes to Telegram and Home Assistant): sent when a site starts showing law-enforcement wording. It works even though seizure pages are tiny and would otherwise be skipped as "didn't load fully". Edit the phrases under ⚙ › Discord.
+- **Site down / back**: after N failed checks in a row (default 3), then a recovery alert with the downtime. Both show the last 20 checks as 🟩/🟥 squares, like the dashboard.
 - **Tor down / back** and **monitor started / stopped** go to the ops channel.
 - **Status board**: one message with every site, its last check and change (shown in each viewer's own time zone), new entries in the last 24h, and the time of the next check.
 - **Daily digest**: new and removed entries per actor, a 7-day trend against the week before, keyword hits, and failing sites.

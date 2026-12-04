@@ -52,7 +52,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -1664,9 +1664,9 @@ def _dc_request(method, url, payload=None, files=None, params=None):
             code = err.get("code", "?")
             msg = f"HTTP {r.status_code}: {err.get('message', err)} (code {code})"
             if str(code) == "220001":
-                msg += " - this webhook is in a Forum channel: tick 'Forum mode' in the Discord card"
+                msg += " - this webhook is in a Forum channel: tick 'Forum mode' under ⚙ › Discord"
             if str(code) == "220003":
-                msg += " - 'Forum mode' is on but this webhook is a normal text channel: untick it in the Discord card"
+                msg += " - 'Forum mode' is on but this webhook is a normal text channel: untick it under ⚙ › Discord"
             if r.status_code == 404 and str(code) == "10015":
                 msg += " - the webhook was deleted in Discord; create a new one"
             return None, msg
@@ -2021,6 +2021,22 @@ def _fmt_duration(seconds):
     return " ".join(parts)
 
 
+def _health_strip(entry, n=UPTIME_CHECKS):
+    """1.6.1: the dashboard's uptime strip as emoji, oldest on the left.
+    Returns (strip, ups, total)."""
+    checks = list((entry or {}).get("checks") or [])[-n:]
+    ups = sum(1 for c in checks if c.get("up"))
+    strip = "⬛" * (n - len(checks)) + "".join("🟩" if c.get("up") else "🟥" for c in checks)
+    return strip, ups, len(checks)
+
+
+def _health_field(entry):
+    strip, ups, total = _health_strip(entry)
+    return {"name": f"Last {UPTIME_CHECKS} checks (oldest first)",
+            "value": f"{strip}\n**{ups}/{total}** up" if total else f"{strip}\nNo checks yet",
+            "inline": False}
+
+
 def record_check_result(cfg, state, url, result, error_msg=None):
     """Track consecutive failures per site and send down / recovered alerts."""
     entry = state.setdefault(url, {})
@@ -2039,7 +2055,8 @@ def record_check_result(cfg, state, url, result, error_msg=None):
                 f"**{_md(name)}** failed **{entry['fail_streak']}** checks in a row "
                 f"(first failure {_rel(entry['down_since'])}).",
                 DC_RED,
-                [{"name": "Last error", "value": _trim(entry.get("last_error") or "Page only partly loaded", 1000)},
+                [_health_field(entry),
+                 {"name": "Last error", "value": _trim(entry.get("last_error") or "Page only partly loaded", 1000)},
                  {"name": "URL", "value": _trim(url, 1000)}])
             entry["down_alerted"] = True
             add_log("INFO" if ok else "ERROR", f"Site-down alert for {name}: {detail}")
@@ -2049,7 +2066,7 @@ def record_check_result(cfg, state, url, result, error_msg=None):
             ok, detail = dc_ops(
                 cfg, f"🟢 {name} is back",
                 f"**{_md(name)}** loaded again after about **{_fmt_duration(_now_epoch() - since)}** "
-                f"({entry.get('fail_streak', 0)} failed checks).", DC_GREEN)
+                f"({entry.get('fail_streak', 0)} failed checks).", DC_GREEN, [_health_field(entry)])
             add_log("INFO" if ok else "ERROR", f"Recovery alert for {name}: {detail}")
         for k in ("fail_streak", "down_since", "down_alerted", "last_error"):
             entry.pop(k, None)
@@ -2134,7 +2151,9 @@ def build_status_embed(cfg, state):
         if i >= 24:
             overflow.append(_trim(line, 80))
             continue
-        val = [f"Checked {_rel(s.get('last_checked'))}", f"Changed {_rel(s.get('last_changed'), '-')}"]
+        strip, ups, total = _health_strip(s, 10)
+        val = [strip + (f" {ups}/{total}" if total else ""),
+               f"Checked {_rel(s.get('last_checked'))}", f"Changed {_rel(s.get('last_changed'), '-')}"]
         if new24:
             val.append(f"🆕 {new24} new in 24h")
         if s.get("fail_streak"):
@@ -2769,7 +2788,7 @@ def bot_status():
     if not bot_installed():
         status, detail = "missing", "discord.py is not installed: pip install discord.py"
     elif not cfg.get("discord_bot_enabled"):
-        status, detail = ("stopped" if not alive else status), "Bot is turned off in the Discord Bot card"
+        status, detail = ("stopped" if not alive else status), "Bot is turned off under ⚙ › Discord Bot"
     else:
         detail = _bot["detail"]
     return {"status": status, "detail": detail, "installed": bot_installed(),
@@ -2780,7 +2799,7 @@ def start_bot():
     cfg = load_config()
     token = (cfg.get("discord_bot_token") or "").strip()
     if not cfg.get("discord_bot_enabled"):
-        return False, "Bot is turned off in the Discord Bot card"
+        return False, "Bot is turned off under ⚙ › Discord Bot"
     if not token:
         return False, "No bot token set"
     if not bot_installed():
@@ -3351,6 +3370,23 @@ body::after {
     display: none; align-items: center; justify-content: center; padding: 30px;
 }
 .modal-overlay.open { display: flex; }
+/* 1.6.1: settings popup */
+.btn-gear { font-size: 16px; padding: 7px 13px; letter-spacing: 0; }
+.settings-modal { height: 88vh; }
+.set-tabs { display: flex; gap: 2px; padding: 0 12px; background: var(--bg3); border-bottom: 1px solid var(--border);
+    overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
+.set-tabs::-webkit-scrollbar { display: none; }
+.set-tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); cursor: pointer;
+    font-family: 'JetBrains Mono', monospace; font-size: 10px; font-weight: 600; letter-spacing: 2px;
+    text-transform: uppercase; padding: 12px 12px 10px; white-space: nowrap; display: flex; align-items: center; gap: 7px; }
+.set-tab:hover { color: var(--text); }
+.set-tab.active { color: var(--green); border-bottom-color: var(--green); }
+.set-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border); flex-shrink: 0; }
+.set-dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
+.set-body { flex: 1; padding: 16px; }
+.set-pane { display: none; }
+.set-pane.active { display: block; }
+.set-pane > .card { border-color: var(--border); }
 .modal {
     background: var(--bg2); border: 1px solid var(--green); border-radius: 6px;
     width: 100%; max-width: 900px; max-height: 88vh; display: flex; flex-direction: column;
@@ -3397,7 +3433,7 @@ body::after {
 .form-textarea:focus { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-dim); }
 .form-input.good { border-color: #00ff8866; }
 .form-input.bad { border-color: var(--red); }
-.toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; }
 .toggle { display: flex; gap: 12px; align-items: flex-start; padding: 11px 12px; cursor: pointer;
     border: 1px solid var(--border); border-radius: 4px; background: var(--bg); transition: border-color .15s; }
 .toggle:hover { border-color: #5865f2aa; }
@@ -3452,6 +3488,13 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
     .url-actions { width: 100%; justify-content: flex-end; }
     .url-actions .btn { height: 40px; width: 40px; }
     .uptime { width: 100%; }
+    .btn-check .btn-lbl { display: none; }
+    .controls .btn { padding: 8px 12px; }
+    .btn-gear { font-size: 13px; padding: 8px 12px; }
+    #settingsModal { padding: 0; }
+    .settings-modal { height: 100%; max-height: 100dvh; max-width: none; border-radius: 0; border: none; }
+    .set-tab { padding: 14px 12px 12px; }
+    .set-body { padding: 10px; }
     .drag-handle { font-size: 20px; padding: 6px; }
     .url-text { font-size: 11px; }
     .url-meta { line-height: 1.9; }
@@ -3490,6 +3533,8 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <div class="status-dot"></div><span id="statusText">STOPPED</span>
             </div>
             <button id="toggleBtn" class="btn btn-green" onclick="toggleMonitor()">START</button>
+            <button class="btn btn-blue btn-check" onclick="checkNow()" title="Check every active site now" aria-label="Check now">⟳<span class="btn-lbl"> CHECK</span></button>
+            <button class="btn btn-ghost btn-gear" onclick="openSettings()" title="Settings" aria-label="Settings">⚙</button>
         </div>
     </div>
 
@@ -3536,8 +3581,40 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
             </div>
         </div>
 
+        <!-- Log Card -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <span class="card-title">› Live Log</span>
+                <button class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="clearLog()">CLEAR</button>
+            </div>
+            <div class="card-body" style="padding:0;">
+                <div class="log-container" id="logContainer">
+                    <div class="empty-state"><div class="icon">▸</div>Waiting for events…</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Settings popup (1.6.1) -->
+<div class="modal-overlay" id="settingsModal" onclick="if(event.target===this)closeSettings()">
+    <div class="modal settings-modal" role="dialog" aria-label="Settings">
+        <div class="modal-header">
+            <span class="modal-title">⚙ SETTINGS</span>
+            <button class="modal-close" onclick="closeSettings()" aria-label="Close settings">✕</button>
+        </div>
+        <div class="set-tabs" id="setTabs">
+            <button class="set-tab" data-pane="general" onclick="showPane('general')">General</button>
+            <button class="set-tab" data-pane="telegram" onclick="showPane('telegram')"><span class="set-dot" data-flag="telegram_enabled"></span>Telegram</button>
+            <button class="set-tab" data-pane="keywords" onclick="showPane('keywords')"><span class="set-dot" data-flag="keyword_alerts_enabled"></span>Keywords</button>
+            <button class="set-tab" data-pane="ha" onclick="showPane('ha')"><span class="set-dot" data-flag="ha_webhook_enabled"></span>Home Assistant</button>
+            <button class="set-tab" data-pane="discord" onclick="showPane('discord')"><span class="set-dot" data-flag="discord_enabled"></span>Discord</button>
+            <button class="set-tab" data-pane="bot" onclick="showPane('bot')"><span class="set-dot" data-flag="discord_bot_enabled"></span>Discord Bot</button>
+        </div>
+        <div class="modal-body set-body">
+            <div class="set-pane" data-pane="general">
         <!-- Frequency Card -->
-        <div class="card card-fill">
+        <div class="card">
             <div class="card-header"><span class="card-title">› Check Frequency</span></div>
             <div class="card-body">
                 <div class="form-group">
@@ -3561,9 +3638,10 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <button class="btn btn-blue btn-sm" onclick="checkNow()" style="width:100%;">⟳ CHECK NOW</button>
             </div>
         </div>
-
+            </div>
+            <div class="set-pane" data-pane="telegram">
         <!-- Telegram Card -->
-        <div class="card card-fill">
+        <div class="card">
             <div class="card-header">
                 <span class="card-title">› Telegram Alerts</span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -3583,9 +3661,10 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <button class="btn btn-yellow btn-sm" onclick="testTelegram()" style="width:100%;">⚡ SEND TEST MESSAGE</button>
             </div>
         </div>
-
+            </div>
+            <div class="set-pane" data-pane="keywords">
         <!-- Keyword Watch Card -->
-        <div class="card card-fill">
+        <div class="card">
             <div class="card-header">
                 <span class="card-title" style="cursor:help;" title="Keyword matches are always priority alerts: sent to the keyword channel and to Home Assistant, once per keyword per site.">› 🚨 Keyword Watch <span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid var(--text-dim);border-radius:50%;font-size:9px;letter-spacing:0;margin-left:6px;">i</span></span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -3611,9 +3690,10 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <button class="btn btn-yellow btn-sm" onclick="testKeywordChat()" style="width:100%;margin-top:14px;">⚡ TEST KEYWORD CHANNEL</button>
             </div>
         </div>
-
+            </div>
+            <div class="set-pane" data-pane="ha">
         <!-- Wake-Me-Up Card (1.5.1: own card in the 2x2 grid) -->
-        <div class="card card-fill">
+        <div class="card">
             <div class="card-header">
                 <span class="card-title">› 💡 Wake-Me-Up (Home Assistant)</span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -3630,9 +3710,10 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <button class="btn btn-sm" style="width:100%;color:var(--purple);border-color:var(--purple);background:#aa66ff22;" onclick="testHaWebhook()">💡 TEST HA WEBHOOK</button>
             </div>
         </div>
-
+            </div>
+            <div class="set-pane" data-pane="discord">
         <!-- Discord webhooks -->
-        <div class="card grid-full discord-card" id="discordCard">
+        <div class="card discord-card" id="discordCard">
             <div class="card-header">
                 <span class="card-title" style="color:#aab2ff;">› Discord Alerts</span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -3721,9 +3802,10 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 </div>
             </div>
         </div>
-
+            </div>
+            <div class="set-pane" data-pane="bot">
         <!-- Discord bot -->
-        <div class="card grid-full discord-card">
+        <div class="card discord-card">
             <div class="card-header">
                 <span class="card-title" style="color:#aab2ff;">› Discord Bot (slash commands) <span id="botPill" class="url-status stopped" style="margin-left:10px;">stopped</span></span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -3754,17 +3836,6 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 </div>
             </div>
         </div>
-
-        <!-- Log Card -->
-        <div class="card grid-full">
-            <div class="card-header">
-                <span class="card-title">› Live Log</span>
-                <button class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="clearLog()">CLEAR</button>
-            </div>
-            <div class="card-body" style="padding:0;">
-                <div class="log-container" id="logContainer">
-                    <div class="empty-state"><div class="icon">▸</div>Waiting for events…</div>
-                </div>
             </div>
         </div>
     </div>
@@ -3824,6 +3895,7 @@ async function loadConfig() {
     renderKeywords();
     renderPrioritySummary();
     populateSettings();
+    updateTabDots();
 
     document.getElementById('interval').value = CFG.interval_seconds || 1800;
     document.getElementById('textOnly').value = String(CFG.text_only !== false);
@@ -4176,6 +4248,7 @@ async function saveField(el) {
     }
     await api('/api/config', 'POST', { [key]: val });
     CFG[key] = val;
+    updateTabDots();
     toast('Saved');
     if (key.startsWith('discord_bot')) setTimeout(loadBot, 2500);
 }
@@ -4371,6 +4444,34 @@ async function openSite(encUrl) {
 
 function closeModal() { document.getElementById('modal').classList.remove('open'); }
 
+// ─── Settings popup (1.6.1) ───
+function showPane(key) {
+    document.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('active', p.dataset.pane === key));
+    document.querySelectorAll('.set-tab').forEach(t => {
+        const on = t.dataset.pane === key;
+        t.classList.toggle('active', on);
+        if (on) t.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    document.querySelector('.set-body').scrollTop = 0;
+    try { localStorage.setItem('webmon_settings_pane', key); } catch (e) {}
+    if (key === 'bot') loadBot();
+}
+function openSettings(key) {
+    let pane = key;
+    if (!pane) { try { pane = localStorage.getItem('webmon_settings_pane'); } catch (e) {} }
+    if (!document.querySelector(`.set-pane[data-pane="${pane}"]`)) pane = 'general';
+    document.getElementById('settingsModal').classList.add('open');
+    document.body.style.overflow = 'hidden';
+    showPane(pane);
+}
+function closeSettings() {
+    document.getElementById('settingsModal').classList.remove('open');
+    document.body.style.overflow = '';
+}
+function updateTabDots() {
+    document.querySelectorAll('.set-dot').forEach(d => d.classList.toggle('on', !!CFG[d.dataset.flag]));
+}
+
 // ─── Log ───
 async function fetchLog() {
     const data = await api('/api/log');
@@ -4395,7 +4496,7 @@ function clearLog() {
 document.getElementById('newUrl').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
 document.getElementById('newNick').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
 document.getElementById('newKeyword').addEventListener('keypress', e => { if (e.key === 'Enter') addKeyword(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeSettings(); } });
 
 // ─── Tor ───
 async function checkTor() {
@@ -4489,6 +4590,10 @@ async function applyUpdate() {
 
 // Init
 bindSettings();
+if (location.hash === '#settings') openSettings();
+// Tab dots follow the older (non data-cfg) on/off boxes straight away too
+[['tgEnabled', 'telegram_enabled'], ['kwEnabled', 'keyword_alerts_enabled'], ['haEnabled', 'ha_webhook_enabled']]
+    .forEach(([id, key]) => document.getElementById(id).addEventListener('change', e => { CFG[key] = e.target.checked; updateTabDots(); }));
 loadBot();
 setInterval(loadBot, 30000);
 loadConfig();
