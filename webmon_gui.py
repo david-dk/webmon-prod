@@ -2725,6 +2725,9 @@ def _bot_send(cfg, hook, payload, files, thread_key, thread_name, components, fo
 # ─────────────────────────────────────────────
 # 1.7: RANSOMWARE.LIVE (PRO API)
 # ─────────────────────────────────────────────
+# A Discord-only feed: nothing from ransomware.live is stored in webmon's
+# sites, history or dashboard (webmon's own checks are faster), and its alerts
+# go to Discord only, never Telegram or Home Assistant.
 # Free key from my.ransomware.live, sent as X-API-KEY. Used for:
 #   - /search and /group in Discord (every group ransomware.live tracks)
 #   - "also claimed by" lines on new-entry cards (lookups by the entry's domain)
@@ -2885,7 +2888,8 @@ def rl_watch_keywords(cfg=None, force=False):
     """Keyword watch across every group ransomware.live tracks (not just your
     sites). Each victim alerts once per keyword."""
     cfg = cfg or load_config()
-    if not rl_enabled(cfg) or not cfg.get("rlive_keyword_watch", True) or not cfg.get("keyword_alerts_enabled"):
+    if (not rl_enabled(cfg) or not cfg.get("rlive_keyword_watch", True)
+            or not cfg.get("keyword_alerts_enabled") or not _dc_enabled(cfg)):
         return 0
     st = _rl_load()
     if not force and time.time() - float(st.get("last_poll", 0)) < RLIVE_POLL_SECONDS:
@@ -2937,14 +2941,6 @@ def rl_notify_keyword(cfg, kw, v):
                    "embeds": [embed], "allowed_mentions": allowed}
         msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
         add_log("INFO" if msg is not None else "ERROR", f"ransomware.live keyword alert to Discord: {err or 'sent'}")
-    if cfg.get("telegram_enabled") and (cfg.get("keyword_chat_id") or "").strip():
-        send_telegram(cfg, "\n".join([
-            f"🚨🚨 <b>KEYWORD MATCH (ransomware.live): {_tg_escape(kw)}</b>", "",
-            f"Victim: <b>{_tg_escape(name)}</b>", f"Group: {_tg_escape(group)}",
-            f"Website: {_tg_escape(_v(v, 'website', default='-'))}", f"Link: {_tg_escape(link or '-')}"]),
-            chat_id=cfg["keyword_chat_id"].strip())
-    if cfg.get("ha_webhook_enabled"):
-        _safe(notify_ha_webhook, cfg, link or "", [(kw, f"{name} ({group})")], reason="keyword")
 
 
 # ─────────────────────────────────────────────
@@ -4469,7 +4465,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
             <button class="set-tab" data-pane="ha" onclick="showPane('ha')"><span class="set-dot" data-flag="ha_webhook_enabled"></span>Home Assistant</button>
             <button class="set-tab" data-pane="discord" onclick="showPane('discord')"><span class="set-dot" data-flag="discord_enabled"></span>Discord</button>
             <button class="set-tab" data-pane="bot" onclick="showPane('bot')"><span class="set-dot" data-flag="discord_bot_enabled"></span>Discord Bot</button>
-            <button class="set-tab" data-pane="rlive" onclick="showPane('rlive')"><span class="set-dot" data-flag="rlive_enabled"></span>ransomware.live</button>
+            <button class="set-tab" data-pane="rlive" onclick="showPane('rlive')"><span class="set-dot" data-flag="rlive_enabled"></span>ransomware.live feed</button>
         </div>
         <div class="modal-body set-body">
             <div class="set-pane" data-pane="general">
@@ -4709,14 +4705,14 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
             <div class="set-pane" data-pane="rlive">
         <div class="card discord-card">
             <div class="card-header">
-                <span class="card-title" style="color:#aab2ff;">› 🌐 ransomware.live</span>
+                <span class="card-title" style="color:#aab2ff;">› 🌐 ransomware.live · Discord feed</span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                     <input type="checkbox" data-cfg="rlive_enabled">
                     <span class="card-title" style="color:var(--green);">Enabled</span>
                 </label>
             </div>
             <div class="card-body">
-                <div class="callout">Uses the free PRO API. Get a key at <code>my.ransomware.live</code>. ransomware.live tracks claims from every group, so webmon can search all of them, not just the sites you monitor. Their terms ask that commercial use is cleared with them first.</div>
+                <div class="callout"><b style="color:#c4caff;">Feed for Discord only.</b> Nothing from ransomware.live is added to webmon's sites, history or dashboard, and webmon's own checks stay the primary source (they're faster). It powers <code>/search</code>, <code>/group</code>, extra lines on Discord alert cards, and keyword hits in Discord across every group. Its alerts never go to Telegram or Home Assistant.<br>Free PRO API key from <code>my.ransomware.live</code>. Their terms ask that commercial use is cleared with them first.</div>
                 <div class="form-group">
                     <label class="form-label">API key</label>
                     <input type="password" class="form-input" data-cfg="rlive_api_key" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
@@ -4725,7 +4721,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     <label class="toggle"><input type="checkbox" data-cfg="rlive_enrich">
                         <div><div class="toggle-title">🌐 Victim lookups on alerts</div><div class="toggle-hint">New-entry cards in Discord show what ransomware.live knows: other groups claiming the same victim, sector and country. Needs a domain in the entry.</div></div></label>
                     <label class="toggle"><input type="checkbox" data-cfg="rlive_keyword_watch">
-                        <div><div class="toggle-title">🚨 Keyword watch across all groups</div><div class="toggle-hint">Every 30 min, your Keyword Watch list is checked against ransomware.live's newest claims, so you hear about a client even on a site you don't monitor. Uses the keyword channels and Home Assistant.</div></div></label>
+                        <div><div class="toggle-title">🚨 Keyword watch across all groups</div><div class="toggle-hint">Every 30 min, your Keyword Watch list is checked against ransomware.live's newest claims, so you hear about a client even on a site you don't monitor. Posts to the Discord keyword channel only.</div></div></label>
                 </div>
                 <div class="btn-wrap">
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/rlive/test', 'Key works')">✅ Test key</button>

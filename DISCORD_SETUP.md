@@ -121,7 +121,7 @@ in a forum channel still arrive by webhook, just without buttons.
 ## ransomware.live (1.7)
 
 1. Sign up at my.ransomware.live and generate an API key (free).
-2. In webmon, go to **⚙ › ransomware.live**, paste the key, tick **Enabled**,
+2. In webmon, go to **⚙ › ransomware.live feed**, paste the key, tick **Enabled**,
    and click **Test key**.
 
 ## What each alert looks like

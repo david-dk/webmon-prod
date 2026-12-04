@@ -206,7 +206,9 @@ passes. Only entries you pick are tracked.
 **ransomware.live (1.7).** With a free PRO API key (⚙ › ransomware.live),
 `/search` and `/group` cover every group ransomware.live tracks, new-entry
 cards show other groups' claims on the same victim, and the keyword list is
-checked against new claims every 30 minutes.
+checked against new claims every 30 minutes. It's a Discord-only feed:
+nothing is stored in webmon's sites or history, and its alerts go to Discord
+only.
 
 ## Troubleshooting
 

@@ -17,6 +17,8 @@
   /group shows a group's profile, leak sites and latest victims; new-entry
   cards show other groups claiming the same victim; your keyword list is
   checked against ransomware.live's newest claims every 30 minutes.
+  It's a Discord-only feed: nothing is added to webmon's sites, history or
+  dashboard, and its alerts don't go to Telegram or Home Assistant.
 
 ## v1.6.2 (2026-12-05)
 
