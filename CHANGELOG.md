@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.2 (2026-12-05)
+
+- Live countdown timers (e.g. "Time remaining: 0d 17h 51m 55s") no longer
+  count as a change. A real change on the same line, such as a new
+  publication deadline date, still alerts.
+
 ## v1.6.1 (2026-12-04)
 
 - All settings (check frequency, Telegram, keywords, Home Assistant, Discord,

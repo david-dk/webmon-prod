@@ -52,7 +52,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -1224,8 +1224,23 @@ def segment_blocks(html, cfg):
     return blocks
 
 
+# 1.6.2: live countdown timers ("Time remaining: 0d 17h 51m 55s", "17h 51m",
+# "02:14:09") tick on every check, so the same line looked new every time.
+# They're masked for COMPARISON only: the block text shown in alerts is
+# unchanged, and a real change elsewhere in the line (e.g. a new publication
+# deadline date) still counts as a change.
+_DUR = r"(?:{n}\s*(?:d|days?)\b[\s:,]*)?(?:{n}\s*(?:h|hrs?|hours?)\b[\s:,]*)?(?:{n}\s*(?:m|mins?|minutes?)\b[\s:,]*)?(?:{n}\s*(?:s|secs?|seconds?)\b)?".format(n=r"\d+")
+_COUNTDOWN_RE = re.compile(
+    r"(?<![\w:])(?=\d+\s*(?:d|days?|h|hrs?|hours?|m|mins?|minutes?)\b[\s:,]*\d)" + _DUR  # 0d 17h 51m 55s
+    + r"|\b\d{1,3}:\d{2}:\d{2}\b",                                                     # 17:51:55 style
+    re.I,
+)
+
+
 def _normalize(block):
-    return _REL_TIME_RE.sub("<time> ago", block).strip().lower()
+    block = _REL_TIME_RE.sub("<time> ago", block)
+    block = _COUNTDOWN_RE.sub("<countdown>", block)
+    return block.strip().lower()
 
 
 def _clip(text):
