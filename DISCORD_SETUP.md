@@ -1,0 +1,113 @@
+# Discord setup for DKrypt webmon
+
+## 1. Dependencies
+
+Nothing to do by hand. `pillow` (screenshot previews) and `discord.py` (the
+optional bot) are in `requirements.txt`, so `./update.sh` installs them.
+
+## 2. Make a server and turn on Developer Mode
+
+1. In Discord, click **+** in the server list, then **Create My Own**, then **For me and my friends**. Name it, e.g. `DKrypt Intel`.
+2. Click the cog next to your name (User Settings), then **Advanced**, then turn on **Developer Mode**. This adds "Copy ID" to right-click menus, which you need for role and server IDs.
+
+## 3. Create webhooks (the alerts)
+
+A webhook is a secret URL that lets webmon post into one channel. Only the **main** one is required.
+
+Suggested channels:
+
+| Channel | Type | Webhook field in the Discord card | What lands there |
+|---|---|---|---|
+| `#leak-alerts` | Forum (or Text) | Main webhook | Change alerts with screenshot and victim cards |
+| `#keyword-hits` | Text | Keyword / priority / seizure webhook | Keyword matches, priority-site updates and seizure alerts, with a role ping |
+| `#webmon-ops` | Text | Ops webhook | Site down/back, Tor down/back, monitor start/stop |
+| `#status` | Text | Status board webhook | One live message, edited after every check |
+
+**To create a channel:** click **+** next to "Text Channels", choose **Text** or **Forum**, name it.
+
+A **Forum** channel for `#leak-alerts` is the best option: each threat actor gets its own thread, so INC, Interlock and the others each have their own timeline. If you use a Forum, tick **Forum mode** under the main webhook.
+
+**To create a webhook for a channel:**
+
+1. Hover the channel and click the cog (**Edit Channel**).
+2. Go to **Integrations**, then **Webhooks**, then **New Webhook**.
+3. Optionally rename it and give it an avatar.
+4. Click **Copy Webhook URL**. It looks like `https://discord.com/api/webhooks/1234.../AbCd...`
+5. Paste it into the matching field in webmon's **Discord Alerts** card on the dashboard. The box turns green when the URL format is valid.
+
+Treat webhook URLs like passwords. Anyone who has one can post to that channel. If one leaks, delete it in the same Integrations screen and make a new one.
+
+## 4. Role ping for keyword, priority and seizure alerts
+
+1. Go to **Server Settings › Roles › Create Role**, name it e.g. `IR-Team`, and give it to yourself (**Members** tab).
+2. Right-click the role and choose **Copy Role ID**.
+3. Paste the ID into **Ping on keyword / priority / seizure**. Or type `everyone` or `here`.
+4. Leave `#keyword-hits` unmuted on your phone. That is the channel that should wake you up.
+
+## 5. Turn it on and test
+
+In the **Discord Alerts** card:
+
+1. Tick **Enabled**.
+2. Click **Test main**, **Test keyword ping** and **Test ops**.
+3. Click **Send sample alert** to see a full change alert (uses your first site's last change).
+4. Click **Post / refresh status board**, then in Discord hover that message, click **⋯ › Pin Message**. It is edited in place after every check from then on.
+
+If a test fails, the error tells you why. The common ones:
+
+- "tick Forum mode": the webhook is in a Forum channel.
+- "untick Forum mode": the webhook is in a normal text channel.
+- "webhook was deleted": make a new one.
+
+If you move webhooks to new channels, click **Reset threads** so webmon forgets the old thread and status-board IDs.
+
+## 6. Optional: the slash-command bot
+
+The bot lets you control webmon from Discord (including your phone):
+
+| Command | Does |
+|---|---|
+| `/status` | Status board on demand |
+| `/check [site]` | Check one site or all of them now |
+| `/pause site` / `/resume site` | Pause or resume a site |
+| `/priority site on/off` | Every change on that site escalates |
+| `/screenshot site` | Latest screenshot |
+| `/changes site` | Last recorded change |
+| `/digest` | Last-24h summary |
+| `/monitor start` / `/monitor stop` | Scheduled monitoring on or off |
+| `/keyword add` / `remove` / `list` | Manage keyword watch |
+
+Site names autocomplete from your nicknames.
+
+**Register the bot:**
+
+1. Go to <https://discord.com/developers/applications> and sign in.
+2. Click **New Application**, name it `DKrypt webmon`, accept the terms.
+3. Open the **Bot** tab in the left menu.
+   - Click **Reset Token**, then **Copy**. This is the bot token. You only see it once; reset it again if you lose it.
+   - Leave all three "Privileged Gateway Intents" **off**. The bot doesn't need them.
+   - Optional: turn off **Public Bot** so nobody else can add it to their server.
+4. In webmon's **Discord Bot** card:
+   - Paste the token into **Bot token**.
+   - Right-click your server icon in Discord, choose **Copy Server ID**, and paste it into **Server ID**. Commands then appear instantly and only work in your server.
+   - Optional: put the `IR-Team` role ID in **Allowed role ID** so only that role can run commands.
+   - Tick **Enabled**.
+5. Click **Invite bot to server**. The link is built from your token. Pick your server and click **Authorise**. The bot only asks for View Channel, Send Messages, Embed Links and Attach Files.
+6. The status pill should change to **online**. In any channel, type `/` and the webmon commands appear.
+
+If the pill says "not installed", run `./update.sh` again (it installs `requirements.txt`), or `.venv/bin/pip install discord.py` in the install folder, then `sudo systemctl restart webmon`. If it says the token was rejected, reset the token in the Developer Portal and paste the new one.
+
+## What each alert looks like
+
+- **Change alert** (green, or amber for removals only): nickname, `+N new · -N removed`, a diff block, the URL, when the previous change was, and a screenshot preview. The full-page PNG is attached when it fits. Each new victim gets its own card (up to 9). Cards that contain a watched keyword are red. Long diffs come with a `changes.txt` attachment.
+- **Keyword match / priority site updated** (red, pings your role): the keyword and the line it was found in, or the full change for a priority site, plus a screenshot. Fires alongside the Telegram keyword chat and the Home Assistant webhook.
+- **Possible seizure** (blue, pings your role, also goes to Telegram and Home Assistant): sent when a site starts showing law-enforcement wording. It works even though seizure pages are tiny and would otherwise be skipped as "didn't load fully". Edit the phrases in the Discord card.
+- **Site down / back**: after N failed checks in a row (default 3), then a recovery alert with the downtime.
+- **Tor down / back** and **monitor started / stopped** go to the ops channel.
+- **Status board**: one message with every site, its last check and change (shown in each viewer's own time zone), new entries in the last 24h, and the time of the next check.
+- **Daily digest**: new and removed entries per actor, a 7-day trend against the week before, keyword hits, and failing sites.
+
+## Files
+
+- Config: `~/webmon_gui_config.json` (Discord settings are the keys starting with `discord_`)
+- Discord bookkeeping: `~/webmon_gui_state_discord.json` by default, or `WEBMON_DISCORD_STATE` in `.env` (thread IDs, status-board message ID, last digest date). Safe to delete; it is rebuilt.

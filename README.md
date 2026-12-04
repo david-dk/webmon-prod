@@ -4,7 +4,7 @@
 
 A self-hosted change monitor for dark web and clearnet pages. It checks each
 page over Tor, works out what actually changed since the last check, and sends
-a screenshot plus a readable diff to Telegram.
+a screenshot plus a readable diff to Telegram and/or Discord.
 
 Built for watching ransomware leak sites, where what matters is "did a new
 victim just get posted", not "did some byte on the page move".
@@ -56,6 +56,7 @@ and `.env` isn't tracked by git, so updates never touch them.
 | `WEBMON_STATE` | `~/webmon_gui_state.json` | Hashes, history, fired keywords |
 | `WEBMON_SNAPSHOTS` | `~/webmon_snapshots` | Last HTML/text/screenshot per site |
 | `WEBMON_AUTOSTART` | `1` | Start monitoring when the service starts |
+| `WEBMON_DISCORD_STATE` | next to `WEBMON_STATE` | Discord thread IDs, status-board message, last digest |
 
 After editing: `sudo systemctl restart webmon`.
 
@@ -171,8 +172,28 @@ on one check, one combined alert is sent.
 
 **Home Assistant webhook.** Fired alongside the priority chat, over the LAN
 rather than Tor. The payload carries `event` (`keyword`, `priority`,
-`keyword_and_priority`, or `test`), `site`, `url`, `keywords`, `matches`,
-`added`, `removed` and `time`, so an automation can announce what happened.
+`keyword_and_priority`, `seizure`, or `test`), `site`, `url`, `keywords`,
+`matches`, `added`, `removed` and `time`, so an automation can announce what
+happened.
+
+**Discord (1.6).** Optional, configured in the Discord card. Setup steps are in
+[DISCORD_SETUP.md](DISCORD_SETUP.md). Only the main webhook is required; the
+others fall back to it.
+
+- Change alerts: diff, screenshot preview (full page attached when it fits),
+  one card per new entry, `changes.txt` when the diff is long. Forum mode
+  gives each site its own thread.
+- Keyword and priority escalations go to a loud webhook with a role ping,
+  alongside the priority chat and Home Assistant.
+- Seizure detection: law-enforcement banner wording triggers a loud alert on
+  Discord, Telegram and Home Assistant. Checked before the load guards, since
+  a seizure page is tiny and would otherwise be skipped as a failed load.
+- Site down after N failed checks in a row and back again, Tor down/back,
+  monitoring started/stopped.
+- A live status board (one message, edited after every check) and an
+  optional daily digest.
+- Optional bot: `/status /check /pause /resume /priority /screenshot /changes
+  /digest /monitor /keyword`.
 
 ## Troubleshooting
 

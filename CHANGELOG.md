@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.6.0 (2026-12-04)
+
+- Discord alerts, set up in the new Discord card (see DISCORD_SETUP.md):
+  change alerts with screenshot and one card per new entry, keyword and
+  priority alerts with a role ping, site down / back, Tor down / back,
+  monitoring started / stopped, a live status board and a daily digest.
+  Forum channels get one thread per site.
+- Seizure detection: a site that starts showing law-enforcement seizure
+  wording sends a loud alert to Discord, Telegram and Home Assistant.
+- Optional Discord bot with slash commands to check, pause, resume, flag
+  priority, view screenshots and changes, and manage keywords.
+- The ⟳ update-check button now looks like the other buttons.
+- Fix: saving settings can no longer change the built-in defaults while
+  webmon is running.
+
 ## v1.5.6 (2026-11-14)
 
 - Clicking a site shows the screenshots from its last 3 changes side by side
