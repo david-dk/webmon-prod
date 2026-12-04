@@ -54,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.9.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -132,6 +132,9 @@ DEFAULT_CONFIG = {
     "discord_webhook_url": "",            # main alerts (text channel OR forum channel)
     "discord_forum_threads": False,       # main webhook is a Forum channel: one thread per site
     "discord_group_channels": False,      # 1.8: ALSO post each alert to a bot-made channel per group
+    "discord_channel_icons": True,        # 1.9: 🟢 active / ⏸ paused at the start of channel + thread names
+    "discord_channel_down_icon": True,    # 1.9: 🔴 while a site is down (renames are rate-limited by Discord)
+    "discord_deadline_channel": True,     # 1.9: bot makes #deadlines with a countdown board
     "discord_keyword_webhook_url": "",    # optional loud channel for keyword + seizure hits
     "discord_keyword_mention": "",        # role ID to ping, or "everyone" / "here"
     "discord_ops_webhook_url": "",        # optional: health / Tor / monitor alerts
@@ -1666,7 +1669,7 @@ def _dc_is_forum(cfg, hook):
     return bool(cfg.get("discord_forum_threads")) and hook == main
 
 
-def _dc_request(method, url, payload=None, files=None, params=None, headers=None):
+def _dc_request(method, url, payload=None, files=None, params=None, headers=None, give_up_over=None):
     """Call the Discord API. Returns (json_or_{}, None) or (None, error_text).
     Retries on rate limits (429) using Discord's retry_after."""
     for _ in range(4):
@@ -1687,6 +1690,8 @@ def _dc_request(method, url, payload=None, files=None, params=None, headers=None
                 wait = float(r.json().get("retry_after", 1))
             except Exception:
                 wait = 1.0
+            if give_up_over is not None and wait > give_up_over:
+                return None, f"Discord rate limit: retry in {int(wait)}s"
             time.sleep(min(wait, 15) + 0.25)
             continue
         if r.status_code >= 400:
@@ -2133,6 +2138,7 @@ def record_check_result(cfg, state, url, result, error_msg=None):
                  {"name": "Last error", "value": _trim(entry.get("last_error") or "Page only partly loaded", 1000)},
                  {"name": "URL", "value": _trim(url, 1000)}])
             entry["down_alerted"] = True
+            _in_background(refresh_discord_names, {u: dict(v) for u, v in state.items()})
             add_log("INFO" if ok else "ERROR", f"Site-down alert for {name}: {detail}")
     elif result in ("ok", "changed", "baseline"):
         if entry.get("down_alerted") and cfg.get("discord_health_alerts", True) and _dc_enabled(cfg):
@@ -2142,8 +2148,11 @@ def record_check_result(cfg, state, url, result, error_msg=None):
                 f"**{_md(name)}** loaded again after about **{_fmt_duration(_now_epoch() - since)}** "
                 f"({entry.get('fail_streak', 0)} failed checks).", DC_GREEN, [_health_field(entry)])
             add_log("INFO" if ok else "ERROR", f"Recovery alert for {name}: {detail}")
+        was_down = entry.get("down_alerted")
         for k in ("fail_streak", "down_since", "down_alerted", "last_error"):
             entry.pop(k, None)
+        if was_down:
+            _in_background(refresh_discord_names, {u: dict(v) for u, v in state.items()})
 
 
 def tor_is_active():
@@ -2569,6 +2578,7 @@ def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
         data["deadlines"].append(d)
         _dl_save(data)
     register_entries(url, [block], seen_iso)
+    _in_background(update_deadline_board)
     add_log("INFO", f"⏰ Tracking deadline for {_trim(block, 60)} on {d['site']} "
                     f"(due {datetime.fromtimestamp(d['due'], timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}, by {added_by})")
     return d, None
@@ -2582,6 +2592,8 @@ def remove_deadline(dl_id_or_key, by="dashboard"):
         _dl_save(data)
     for d in gone:
         add_log("INFO", f"⏰ Stopped tracking {_trim(d.get('victim'), 60)} ({by})")
+    if gone:
+        _in_background(update_deadline_board)
     return bool(gone)
 
 
@@ -2616,7 +2628,12 @@ def send_deadline_reminder(cfg, d, stage):
             _btn("🗑️", "Stop tracking", f"u:{d['key']}"),
         ]) if stage != "passed" else _components([
             _btn("🔍", "Check site now", f"c:{url_to_filename(d.get('url', ''))[:12]}")])
-        msg, err = dc_send(cfg, "deadline", payload, None, "deadlines", "⏰ Deadlines", components=comps)
+        ch = _deadline_channel(cfg)
+        if ch:
+            m = _dc_post_to(cfg, ch, payload, comps)
+            msg, err = (m, None) if m is not None else (None, "post to #deadlines failed")
+        else:
+            msg, err = dc_send(cfg, "deadline", payload, None, "deadlines", "⏰ Deadlines", components=comps)
         sent_any = msg is not None
         add_log("INFO" if sent_any else "ERROR", f"Deadline reminder ({stage}) for {_trim(victim, 50)}: {err or 'sent'}")
     if cfg.get("telegram_enabled"):
@@ -2651,6 +2668,8 @@ def check_deadlines(cfg=None):
         _dl_save(data)
     for d, stage in due_now:
         _safe(send_deadline_reminder, cfg, d, stage)
+    if any(stage == "passed" for _, stage in due_now):
+        _safe(update_deadline_board, cfg)
 
 
 def _deadline_loop():
@@ -2667,6 +2686,10 @@ def _deadline_loop():
             cfg = load_config()
             if cfg.get("discord_group_channels") and _bot_can_manage(cfg):
                 _safe(sync_group_channels, cfg)
+            _safe(sync_thread_titles, cfg)
+            _safe(ensure_country_channels, cfg)
+            if list_deadlines(include_done=False):
+                _safe(update_deadline_board, cfg)
         time.sleep(30)
 
 
@@ -3070,11 +3093,13 @@ def _category(cfg, gid, name, channels=None):
     return (c or {}).get("id"), _perm_hint(err)
 
 
-def _make_channel(cfg, gid, cat_id, name, topic):
+def _make_channel(cfg, gid, cat_id, name, topic, display_name=None):
     """Text channel + its own webhook (so alerts still arrive if the bot is offline)."""
     h = _bot_headers(cfg)
-    ch, err = _dc_request("POST", f"{DISCORD_API}/guilds/{gid}/channels",
-                          {"name": _slug(name), "type": 0, "parent_id": cat_id, "topic": _trim(topic, 1000)}, headers=h)
+    body = {"name": display_name or _slug(name), "type": 0, "topic": _trim(topic, 1000)}
+    if cat_id:
+        body["parent_id"] = cat_id
+    ch, err = _dc_request("POST", f"{DISCORD_API}/guilds/{gid}/channels", body, headers=h)
     if ch is None:
         return None, _perm_hint(err)
     wh, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch['id']}/webhooks",
@@ -3085,7 +3110,24 @@ def _make_channel(cfg, gid, cat_id, name, topic):
     return {"channel_id": ch["id"], "webhook_url": hook, "name": ch.get("name") or _slug(name)}, None
 
 
-def sync_group_channels(cfg=None):
+def _group_icon(cfg, urls, state):
+    """🔴 if an active site in the group is down, 🟢 if any is active, ⏸ if all paused."""
+    paused = set(cfg.get("paused_urls", []))
+    active = [u for u in urls if u not in paused]
+    if not active:
+        return "⏸"
+    if cfg.get("discord_channel_down_icon", True) and any((state.get(u) or {}).get("down_alerted") for u in active):
+        return "🔴"
+    return "🟢"
+
+
+def _channel_name(cfg, key, urls, state):
+    if not cfg.get("discord_channel_icons", True):
+        return key
+    return f"{_group_icon(cfg, urls, state)}┃{key}"
+
+
+def sync_group_channels(cfg=None, state=None):
     """Create channels for new groups, rename, archive removed ones. Returns (ok, detail)."""
     cfg = cfg or load_config()
     if not cfg.get("discord_group_channels"):
@@ -3103,6 +3145,7 @@ def sync_group_channels(cfg=None):
         live = {c["id"]: c for c in channels}
         rt = _dc_load_rt()
         gmap = rt.setdefault("group_channels", {})
+        state = state if state is not None else load_state()
         wanted = {}
         for u in cfg.get("urls", []):
             g = site_group(cfg, u)
@@ -3124,10 +3167,12 @@ def sync_group_channels(cfg=None):
                 ent = None                       # channel was deleted in Discord: make a new one
             if not ent:
                 topic = f"webmon alerts for {w['label']}: " + " · ".join(w["urls"])
-                ent, err = _make_channel(cfg, gid, cat, w["label"], topic)
+                ent, err = _make_channel(cfg, gid, cat, w["label"], topic,
+                                         _channel_name(cfg, key, w["urls"], state))
                 if not ent:
                     _dc_save_rt(rt)
                     return False, err
+                ent["applied"] = _channel_name(cfg, key, w["urls"], state)
                 ent["urls"] = w["urls"]
                 gmap[key] = ent
                 made += 1
@@ -3138,11 +3183,21 @@ def sync_group_channels(cfg=None):
             if c.get("parent_id") != cat:
                 patch["parent_id"] = cat
                 restored += 1
-            if c.get("name") != key:
-                patch["name"] = key
+            want_name = _channel_name(cfg, key, w["urls"], state)
+            # Compare with what we last set (Discord may tidy the name it stores),
+            # so we never loop on renames.
+            if ent.get("applied") != want_name:
+                patch["name"] = want_name
                 renamed += 1
             if patch:
-                _dc_request("PATCH", f"{DISCORD_API}/channels/{ent['channel_id']}", patch, headers=h)
+                # Discord allows ~2 renames per channel per 10 min: if we're over,
+                # leave it for the next sync rather than blocking.
+                _, perr = _dc_request("PATCH", f"{DISCORD_API}/channels/{ent['channel_id']}", patch,
+                                      headers=h, give_up_over=20)
+                if not perr and "name" in patch:
+                    ent["applied"] = want_name
+                if perr and "rate limit" in perr:
+                    add_log("INFO", f"#{key}: rename waiting on Discord's limit, will retry")
             ent.pop("archived", None)
         stale = [k for k in gmap if k not in wanted and not gmap[k].get("archived")]
         if stale:
@@ -3199,6 +3254,165 @@ def dc_send_group_copy(cfg, url, payload, files=None, components=None):
     return None, err
 
 
+def sync_thread_titles(cfg=None, state=None):
+    """1.9: the same 🟢 / ⏸ / 🔴 at the start of each site's forum thread title."""
+    cfg = cfg or load_config()
+    if not (cfg.get("discord_forum_threads") and cfg.get("discord_channel_icons", True) and _bot_can_manage(cfg)):
+        return 0
+    state, h = (state if state is not None else load_state()), _bot_headers(cfg)
+    rt = _dc_load_rt()
+    threads, titles = rt.get("threads") or {}, rt.setdefault("thread_titles", {})
+    changed = 0
+    for u in cfg.get("urls", []):
+        key, name = _site_thread(cfg, u)
+        tid = threads.get(key)
+        if not tid:
+            continue
+        want = _trim(f"{_group_icon(cfg, [u], state)} {name}", 100)
+        if titles.get(tid) == want:
+            continue
+        _, err = _dc_request("PATCH", f"{DISCORD_API}/channels/{tid}", {"name": want}, headers=h, give_up_over=20)
+        if not err:
+            titles[tid] = want
+            changed += 1
+        elif "50013" in err or "Missing Permissions" in err:
+            add_log("WARN", "Can't rename forum threads: give the bot Manage Threads (Server Settings › Roles)")
+            break
+    _dc_save_rt(rt)
+    return changed
+
+
+def refresh_discord_names(state=None):
+    """Run after pause / resume / a site going down or coming back. state: the
+    live check state (the loop only saves it at the end of a cycle)."""
+    cfg = load_config()
+    if cfg.get("discord_group_channels") and _bot_can_manage(cfg):
+        _safe(sync_group_channels, cfg, state)
+    _safe(sync_thread_titles, cfg, state)
+
+
+def _deadline_channel(cfg):
+    """Where reminders + the board go: your webhook if set, else the bot's #deadlines."""
+    hook = (cfg.get("discord_deadline_webhook_url") or "").strip()
+    if dc_valid_hook(hook):
+        return {"webhook_url": hook}
+    if not (cfg.get("discord_deadline_channel", True) and _bot_can_manage(cfg)):
+        return None
+    ent = (_dc_load_rt().get("country_channels") or {}).get("_deadlines")
+    if ent:
+        return ent
+    gid, err = _guild_id(cfg)
+    if not gid:
+        return None
+    with _gc_lock:
+        ent, err = _make_channel(cfg, gid, None, "deadlines",
+                                 "Publication deadlines you're tracking in webmon (⏰), with reminders")
+        if not ent:
+            add_log("WARN", f"Couldn't create #deadlines: {err}")
+            return None
+        rt = _dc_load_rt()
+        rt.setdefault("country_channels", {})["_deadlines"] = ent
+        _dc_save_rt(rt)
+    add_log("INFO", "Discord: created #deadlines")
+    return ent
+
+
+def build_deadline_board():
+    now = _now_epoch()
+    dls = list_deadlines()
+    active = [d for d in dls if not d.get("done")]
+    passed = [d for d in dls if d.get("done")][:10]
+    lines = [f"⏰ <t:{d['due']}:R> · **{_md(_trim(d['victim'], 70))}** · {_md(d['site'])} · <t:{d['due']}:f>"
+             for d in active]
+    if passed:
+        lines += ["", "**Passed**"] + [f"⌛ ~~{_md(_trim(d['victim'], 70))}~~ · {_md(d['site'])} · <t:{d['due']}:R>"
+                                       for d in passed]
+    soon = any(d["due"] - now < 3600 for d in active)
+    return {
+        "title": f"⏰ Tracked deadlines ({len(active)})",
+        "description": _trim("\n".join(lines) or "Nothing tracked. Click ⏰ on a new entry in webmon or Discord.", 4000),
+        "color": DC_RED if soon else (DC_AMBER if active else DC_GREY),
+        "footer": {"text": "Countdowns update live · this message is edited when deadlines change"},
+        "timestamp": _utc_iso(),
+    }
+
+
+def update_deadline_board(cfg=None):
+    cfg = cfg or load_config()
+    if not _dc_enabled(cfg):
+        return False, "Discord off"
+    ch = _deadline_channel(cfg)
+    if not ch or not ch.get("webhook_url"):
+        return False, "No deadlines channel (set a webhook or turn on the bot)"
+    hook = ch["webhook_url"].rstrip("/")
+    payload = {"embeds": [build_deadline_board()]}
+    with _dc_lock:
+        rt = _dc_load_rt()
+        b = rt.get("deadline_board") or {}
+        if b.get("hook") == url_to_filename(hook) and b.get("id"):
+            msg, err = dc_edit(hook, b["id"], payload)
+            if msg is not None:
+                return True, "updated"
+        msg, err = _dc_request("POST", hook, {**payload, "username": (cfg.get("discord_username") or "DKrypt webmon")[:80]},
+                               None, {"wait": "true"})
+        if msg is None:
+            return False, err
+        rt = _dc_load_rt()
+        rt["deadline_board"] = {"hook": url_to_filename(hook), "id": msg.get("id")}
+        _dc_save_rt(rt)
+    # Pin it (needs Manage Messages; skipped quietly without it)
+    if ch.get("channel_id") and _bot_headers(cfg):
+        _dc_request("PUT", f"{DISCORD_API}/channels/{ch['channel_id']}/pins/{msg.get('id')}",
+                    None, headers=_bot_headers(cfg), give_up_over=5)
+    return True, "posted"
+
+
+def ensure_country_channels(cfg=None):
+    """1.9: make each country's channel as soon as it's switched on (with a hello),
+    and move channels for countries you've removed into Archive."""
+    cfg = cfg or load_config()
+    if not (rl_enabled(cfg) and cfg.get("rlive_country_feed") and _dc_enabled(cfg)):
+        return 0
+    made = 0
+    for cc in _countries(cfg):
+        rt = _dc_load_rt()
+        ent = (rt.get("country_channels") or {}).get(cc)
+        if ent and not ent.get("archived"):
+            continue
+        if ent and ent.get("archived") and _bot_can_manage(cfg):
+            gid, _ = _guild_id(cfg)
+            cat, _ = _category(cfg, gid, COUNTRY_CATEGORY) if gid else (None, None)
+            if cat:
+                _dc_request("PATCH", f"{DISCORD_API}/channels/{ent['channel_id']}", {"parent_id": cat},
+                            headers=_bot_headers(cfg), give_up_over=20)
+            ent.pop("archived", None)
+            rt["country_channels"][cc] = ent
+            _dc_save_rt(rt)
+            continue
+        ch = _country_channel(cfg, cc)
+        if ch and ch.get("channel_id"):
+            made += 1
+            name = COUNTRY_NAMES.get(cc, cc).replace("-", " ").title()
+            _dc_post_to(cfg, ch, {"content": f"👀 Watching ransomware.live for new victims in **{name}** "
+                                             f"({cc}). Checked every {rl_interval(cfg) // 60} min. "
+                                             f"Posts start with the next new claim (no backlog)."})
+    # Countries taken off the list -> Archive
+    rt = _dc_load_rt()
+    keep = set(_countries(cfg))
+    gone = [cc for cc, e in (rt.get("country_channels") or {}).items()
+            if not cc.startswith("_") and cc not in keep and not e.get("archived") and e.get("channel_id")]
+    if gone and _bot_can_manage(cfg):
+        gid, _ = _guild_id(cfg)
+        arch, _ = _category(cfg, gid, ARCHIVE_CATEGORY) if gid else (None, None)
+        for cc in gone:
+            if arch:
+                _dc_request("PATCH", f"{DISCORD_API}/channels/{rt['country_channels'][cc]['channel_id']}",
+                            {"parent_id": arch}, headers=_bot_headers(cfg), give_up_over=20)
+            rt["country_channels"][cc]["archived"] = True
+        _dc_save_rt(rt)
+    return made
+
+
 # ── Country feed ─────────────────────────────
 
 def _countries(cfg):
@@ -3209,7 +3423,7 @@ def _country_channel(cfg, cc):
     """Bot-made channel for a country (e.g. #australia), else the fallback webhook."""
     rt = _dc_load_rt()
     ent = (rt.get("country_channels") or {}).get(cc)
-    if ent:
+    if ent and not ent.get("archived"):
         return ent
     if _bot_can_manage(cfg):
         gid, err = _guild_id(cfg)
@@ -3294,16 +3508,17 @@ def rl_country_feed(cfg=None, force=False):
 def _dc_post_to(cfg, ch, payload, components=None):
     if components and ch.get("channel_id") and _bot_can_post(cfg):
         msg, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch['channel_id']}/messages",
-                               {**payload, "components": components, "allowed_mentions": {"parse": []}},
+                               {"allowed_mentions": {"parse": []}, **payload, "components": components},
                                None, None, _bot_headers(cfg))
         if msg is not None:
             return msg
     if ch.get("webhook_url"):
         msg, err = _dc_request("POST", ch["webhook_url"],
-                               {**payload, "username": (cfg.get("discord_username") or "DKrypt webmon")[:80],
-                                "allowed_mentions": {"parse": []}}, None, {"wait": "true"})
+                               {"allowed_mentions": {"parse": []}, **payload,
+                                "username": (cfg.get("discord_username") or "DKrypt webmon")[:80]},
+                               None, {"wait": "true"})
         if msg is None:
-            add_log("ERROR", f"Country feed post failed: {err}")
+            add_log("ERROR", f"Discord post failed: {err}")
         return msg
     return None
 
@@ -3766,6 +3981,7 @@ def set_paused(url, paused_flag=None):
         paused.remove(url)
     save_config(cfg)
     add_log("INFO", f"{'Paused' if now_paused else 'Resumed'}: {nickname_for(cfg, url)}")
+    _in_background(refresh_discord_names)
     return now_paused
 
 
@@ -3814,7 +4030,9 @@ def bot_invite_url(token):
             # 1.7: View Channel, Send Messages, Embed Links, Attach Files, Read Message
             # History, Create Public Threads, Send Messages in Threads (forum posts)
             # 1.8: + Manage Channels and Manage Webhooks (channel per group, country feed)
-            perms = 16 | 1024 | 2048 | 16384 | 32768 | 65536 | (1 << 29) | (1 << 35) | (1 << 38)
+            # 1.9: + Manage Messages (pin the deadline board), Manage Threads (thread icons)
+            perms = (16 | 1024 | 2048 | 8192 | 16384 | 32768 | 65536 | (1 << 29) | (1 << 34)
+                     | (1 << 35) | (1 << 38))
             return (f"https://discord.com/oauth2/authorize?client_id={cid}"
                     f"&scope=bot+applications.commands&permissions={perms}")
     except Exception:
@@ -5072,7 +5290,12 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     </div>
                     <div class="form-group">
                         <label class="form-label">Deadline reminders webhook</label>
-                        <input type="password" class="form-input hook" data-cfg="discord_deadline_webhook_url" placeholder="optional, falls back to keyword, then main">
+                        <input type="password" class="form-input hook" data-cfg="discord_deadline_webhook_url" placeholder="optional: otherwise the bot makes #deadlines">
+                        <label class="toggle" style="margin-top:8px;padding:8px 10px;">
+                            <input type="checkbox" data-cfg="discord_deadline_channel">
+                            <div><div class="toggle-title">Bot makes #deadlines</div>
+                            <div class="toggle-hint">Reminders plus a pinned countdown board, edited as deadlines change. Pinning needs Manage Messages.</div></div>
+                        </label>
                     </div>
                     <div class="form-group">
                         <label class="form-label">Status board webhook</label>
@@ -5094,6 +5317,12 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     <div><div class="toggle-title">📂 Also post each alert to a channel for its group</div>
                     <div class="toggle-hint">The bot makes a channel per group in a "Leak sites" category, with its own webhook so alerts still arrive if the bot is offline. Your main / forum channel keeps getting every alert too, so you can compare. Removed groups move to "Archive". Needs Manage Channels + Manage Webhooks: click Invite bot again under ⚙ › Discord Bot.</div></div>
                 </label>
+                <div class="toggles" style="margin-bottom:12px;">
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_channel_icons">
+                        <div><div class="toggle-title">🟢 / ⏸ Status icons on names</div><div class="toggle-hint">Group channels and forum threads start with 🟢 while monitored and ⏸ while paused. Thread titles need Manage Threads.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_channel_down_icon">
+                        <div><div class="toggle-title">🔴 while a site is down</div><div class="toggle-hint">After the "site down" alert. Discord allows ~2 renames per channel every 10 min, so a flapping site can lag.</div></div></label>
+                </div>
                 <div class="form-hint" style="margin:0 0 8px;">Channel names. Sites with the same name share a channel (e.g. a group's blog and its disclosures page).</div>
                 <ul class="url-list" id="groupList" style="margin-bottom:10px;"></ul>
                 <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/channels/sync', 'Channels synced')">📂 Create / sync channels now</button>
@@ -5215,7 +5444,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <label class="toggle" style="margin-bottom:12px;">
                     <input type="checkbox" data-cfg="rlive_country_feed" onchange="rlEstimate()">
                     <div><div class="toggle-title">🌏 Post new victims in these countries to their own channel</div>
-                    <div class="toggle-hint">e.g. #australia, made by the bot in a "ransomware.live" category. Starts from when you switch it on (no backlog). Each post says if webmon already saw it, and has a ⏰ Track button.</div></div>
+                    <div class="toggle-hint">e.g. #australia, made by the bot in a "ransomware.live" category as soon as you switch it on. New claims post from then (no backlog); removed countries move to Archive. Each post says if webmon already saw it, and has a ⏰ Track button.</div></div>
                 </label>
                 <div class="two-col">
                     <div class="form-group">
@@ -6288,6 +6517,12 @@ def update_config():
     if bot_keys_changed:
         # 1.6: token / server / on-off changed: (re)start or stop the bot to match.
         _in_background(restart_bot if cfg.get("discord_bot_enabled") else stop_bot)
+    if any(k in data for k in ("rlive_country_feed", "rlive_countries", "rlive_enabled", "rlive_api_key")):
+        _in_background(ensure_country_channels)
+    if any(k in data for k in ("discord_channel_icons", "discord_channel_down_icon", "discord_group_channels")):
+        _in_background(refresh_discord_names)
+    if any(k in data for k in ("discord_deadline_channel", "discord_deadline_webhook_url")):
+        _in_background(update_deadline_board)
     return jsonify({"ok": True})
 
 

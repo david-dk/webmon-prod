@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.9.0 (2026-12-05)
+
+- Status icons: group channels and forum threads start with 🟢 while
+  monitored, ⏸ while paused and 🔴 while the site is down. They update on
+  pause / resume (dashboard, /pause or the button) and on down / back alerts.
+  Discord limits a channel to about 2 renames per 10 minutes, so a flapping
+  site's icon can lag; webmon retries rather than waiting.
+- #deadlines: the bot creates it when you track a deadline (unless you set a
+  deadline webhook) and keeps a pinned countdown board there, edited as
+  deadlines are added, removed or pass. Reminders go there with the role ping.
+- Country channels are created as soon as the feed is switched on, with a
+  short "watching" message; countries removed from the list move to Archive.
+- The bot now also needs Manage Threads (thread icons) and Manage Messages
+  (pinning the board).
+
 ## v1.8.0 (2026-12-05)
 
 - Channel per group: with the bot, webmon makes a Discord channel for each

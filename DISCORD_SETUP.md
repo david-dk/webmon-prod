@@ -132,6 +132,18 @@ The bot makes a **Leak sites** category with one channel per group. Alerts
 still go to your main or forum channel as well, so you can compare the two.
 Adding, renaming or removing a site creates, renames or archives its channel.
 
+## Status icons and #deadlines (1.9)
+
+Give the bot two more permissions: **Server Settings › Roles › DKrypt webmon
+› Permissions**, turn on **Manage Threads** (forum thread icons) and **Manage
+Messages** (pinning the countdown board), then **Save Changes**.
+
+- Group channels and forum threads show 🟢 monitored, ⏸ paused, 🔴 down.
+  Switch these under **⚙ › Discord**.
+- Track a deadline and the bot makes **#deadlines** with a pinned countdown
+  board. To use your own channel instead, paste its webhook into **Deadline
+  reminders webhook**.
+
 ## ransomware.live (1.7)
 
 1. Sign up at my.ransomware.live and generate an API key (free).
