@@ -38,7 +38,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
@@ -54,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -131,6 +131,7 @@ DEFAULT_CONFIG = {
     "discord_enabled": False,
     "discord_webhook_url": "",            # main alerts (text channel OR forum channel)
     "discord_forum_threads": False,       # main webhook is a Forum channel: one thread per site
+    "discord_group_channels": False,      # 1.8: ALSO post each alert to a bot-made channel per group
     "discord_keyword_webhook_url": "",    # optional loud channel for keyword + seizure hits
     "discord_keyword_mention": "",        # role ID to ping, or "everyone" / "here"
     "discord_ops_webhook_url": "",        # optional: health / Tor / monitor alerts
@@ -160,7 +161,12 @@ DEFAULT_CONFIG = {
     "rlive_enabled": False,
     "rlive_api_key": "",
     "rlive_enrich": True,                 # "also on ransomware.live" lines on new-entry cards
-    "rlive_keyword_watch": True,          # keyword watch across every group, every 30 min
+    "rlive_keyword_watch": True,          # your Keyword Watch list, checked across every group
+    "rlive_watch_keywords": [],           # 1.8: extra list just for the ransomware.live feed (/rlwatch)
+    "rlive_poll_minutes": 30,             # 1.8: how often ransomware.live is checked (1-30)
+    "rlive_country_feed": False,          # 1.8: post new victims in these countries to their own channel
+    "rlive_countries": "AU",
+    "discord_country_webhook_url": "",    # used only if the bot can't create the country channel
     # dev 1.39: PRIORITY sites. Second, independent escalation path. Keywords
     # fire when a watched NAME appears anywhere; priority fires on ANY change to
     # a specific page you've flagged. Both land in the keyword chat + HA webhook.
@@ -1928,7 +1934,13 @@ def dc_notify_change(cfg, url, diff, entry=None, test=False):
         # Upload too big for this server: drop the images, keep the text.
         for e in embeds:
             e.pop("image", None)
+        files = []
         msg, err = dc_send(cfg, "site", payload, txt, tkey, tname, components=comps)
+    if not test and cfg.get("discord_group_channels"):
+        # 1.8: same alert, also in the group's own channel (forum/main still gets it)
+        gmsg, gerr = _safe(dc_send_group_copy, cfg, url, payload, files + txt, comps) or (None, "error")
+        if gmsg is None and gerr not in ("off",):
+            add_log("WARN", f"Group channel copy not sent: {gerr}")
     return msg is not None, (err or "sent")
 
 
@@ -2645,9 +2657,16 @@ def _deadline_loop():
     """Background jobs that run whether or not monitoring is started:
     deadline reminders (every 30 s) and the ransomware.live keyword watch
     (throttled to every 30 min inside rl_watch_keywords)."""
+    last_sync = 0
     while True:
         _safe(check_deadlines)
         _safe(rl_watch_keywords)
+        _safe(rl_country_feed)
+        if time.time() - last_sync > 600:          # 1.8: keep group channels in step
+            last_sync = time.time()
+            cfg = load_config()
+            if cfg.get("discord_group_channels") and _bot_can_manage(cfg):
+                _safe(sync_group_channels, cfg)
         time.sleep(30)
 
 
@@ -2738,7 +2757,26 @@ def _bot_send(cfg, hook, payload, files, thread_key, thread_name, components, fo
 RLIVE_API = "https://api-pro.ransomware.live"
 RLIVE_STATE_FILE = os.path.expanduser(_env(
     "WEBMON_RLIVE_STATE", os.path.splitext(STATE_FILE)[0] + "_rlive.json"))
-RLIVE_POLL_SECONDS = 1800
+RLIVE_POLL_SECONDS = 1800   # default; see rl_interval()
+RLIVE_FAIR_USE_MONTH = 500_000
+
+
+def rl_interval(cfg):
+    try:
+        mins = int(cfg.get("rlive_poll_minutes") or 30)
+    except Exception:
+        mins = 30
+    return max(1, min(mins, 60)) * 60
+
+
+def rl_calls_estimate(cfg):
+    """API calls per month at the chosen interval (keyword watch + country feed)."""
+    per_poll = 0
+    if cfg.get("rlive_keyword_watch", True) or cfg.get("rlive_watch_keywords"):
+        per_poll += 1
+    if cfg.get("rlive_country_feed"):
+        per_poll += len(_countries(cfg))
+    return int(per_poll * (30 * 86400 / rl_interval(cfg)))
 _rl_cache = {}
 _rl_lock = threading.RLock()
 _DOMAIN_RE = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,24}))\b", re.I)
@@ -2888,36 +2926,38 @@ def rl_watch_keywords(cfg=None, force=False):
     """Keyword watch across every group ransomware.live tracks (not just your
     sites). Each victim alerts once per keyword."""
     cfg = cfg or load_config()
-    if (not rl_enabled(cfg) or not cfg.get("rlive_keyword_watch", True)
-            or not cfg.get("keyword_alerts_enabled") or not _dc_enabled(cfg)):
+    main_on = cfg.get("rlive_keyword_watch", True) and cfg.get("keyword_alerts_enabled")
+    watch = [k for k in cfg.get("rlive_watch_keywords", []) if (k or "").strip()]
+    if not rl_enabled(cfg) or not _dc_enabled(cfg) or not (main_on or watch):
         return 0
     st = _rl_load()
-    if not force and time.time() - float(st.get("last_poll", 0)) < RLIVE_POLL_SECONDS:
+    if not force and time.time() - float(st.get("last_poll", 0)) < rl_interval(cfg) - 5:
         return 0
-    data, err = rl_get(cfg, "/victims/recent", ttl=60)
+    data, err = rl_get(cfg, "/victims/recent", ttl=0)
     st["last_poll"] = time.time()
     if data is None:
         _rl_save(st)
         add_log("WARN", f"ransomware.live keyword watch: {err}")
         return 0
     seen = set(st.get("alerted", []))
-    kws = [k for k in cfg.get("keywords", []) if (k or "").strip()]
+    kws = [(k, "main") for k in cfg.get("keywords", []) if (k or "").strip()] if main_on else []
+    kws += [(k, "watch") for k in watch if k.lower() not in {x.lower() for x, _ in kws}]
     fired = 0
     for v in _rl_list(data):
         text = f"{_v(v, 'victim', 'post_title')} {_v(v, 'website')} {_v(v, 'description')}"
-        for kw in kws:
+        for kw, src in kws:
             tag = f"{_v(v, 'id') or text[:80]}|{kw.lower()}"
             if tag in seen or kw.strip().lower() not in text.lower():
                 continue
             seen.add(tag)
             fired += 1
-            _safe(rl_notify_keyword, cfg, kw, v)
+            _safe(rl_notify_keyword, cfg, kw, v, src)
     st["alerted"] = list(seen)[-5000:]
     _rl_save(st)
     return fired
 
 
-def rl_notify_keyword(cfg, kw, v):
+def rl_notify_keyword(cfg, kw, v, src="main"):
     name = _v(v, "victim", "post_title")
     group = _v(v, "group", "group_name")
     link = _v(v, "permalink")
@@ -2939,8 +2979,391 @@ def rl_notify_keyword(cfg, kw, v):
             embed["image"] = {"url": shot}
         payload = {"content": f"{mention} 🚨 Keyword **{_md(kw)}** claimed by **{_md(group)}** (ransomware.live)".strip(),
                    "embeds": [embed], "allowed_mentions": allowed}
-        msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
+        if src == "watch":
+            # 1.8: the ransomware.live watch list has its own channel (#rl-watch)
+            ch = rl_watch_channel(cfg)
+            payload["embeds"][0]["title"] = _trim(f"👀 ransomware.live watch: {kw}", 256)
+            msg = _dc_post_to(cfg, ch, {k: v2 for k, v2 in payload.items() if k != "allowed_mentions"}) if ch else None
+            err = None if msg is not None else "no watch channel"
+        else:
+            msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
         add_log("INFO" if msg is not None else "ERROR", f"ransomware.live keyword alert to Discord: {err or 'sent'}")
+
+
+# ─────────────────────────────────────────────
+# 1.8: A CHANNEL PER GROUP (bot) + COUNTRY FEED (ransomware.live)
+# ─────────────────────────────────────────────
+# Channel per group: the bot creates a text channel for each monitored group
+# under a "Leak sites" category, with its own webhook, and every change alert
+# is ALSO posted there (the main / forum channel keeps getting it too, so the
+# two layouts can be compared). Sites that share a group name share a
+# channel. Removed groups move to an "Archive" category; renamed ones follow.
+#
+# Country feed: every 30 min, new ransomware.live victims in the chosen
+# countries are posted to a channel per country (e.g. #australia). Discord
+# only, starts from when it's switched on (no backlog).
+
+GROUP_CATEGORY = "Leak sites"
+ARCHIVE_CATEGORY = "Archive"
+COUNTRY_CATEGORY = "ransomware.live"
+COUNTRY_NAMES = {
+    "AU": "australia", "NZ": "new-zealand", "US": "united-states", "GB": "united-kingdom",
+    "UK": "united-kingdom", "CA": "canada", "DE": "germany", "FR": "france", "IT": "italy",
+    "ES": "spain", "JP": "japan", "IN": "india", "SG": "singapore", "BR": "brazil",
+    "NL": "netherlands", "BE": "belgium", "CH": "switzerland", "SE": "sweden", "IE": "ireland",
+}
+_gc_lock = threading.RLock()
+
+
+def _slug(name):
+    s = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+    return (s or "group")[:90]
+
+
+def site_group(cfg, url):
+    """The channel a site posts to: its group name (⚙ › Discord), else nickname."""
+    g = (((cfg.get("sites") or {}).get(url) or {}).get("group") or "").strip()
+    if g:
+        return g
+    nick = (cfg.get("nicknames", {}) or {}).get(url)
+    return nick or (urlparse(url).hostname or url)
+
+
+def _bot_headers(cfg):
+    token = (cfg.get("discord_bot_token") or "").strip()
+    return {"Authorization": f"Bot {token}"} if token else None
+
+
+def _bot_can_manage(cfg):
+    return bool(cfg.get("discord_bot_enabled") and _bot_headers(cfg))
+
+
+def _guild_id(cfg):
+    gid = (cfg.get("discord_bot_guild_id") or "").strip()
+    if gid.isdigit():
+        return gid, None
+    hook = _dc_hook(cfg, "site")
+    if not hook:
+        return None, "Set the Server ID under ⚙ › Discord Bot"
+    info, err = _dc_request("GET", hook)
+    if info and info.get("guild_id"):
+        return info["guild_id"], None
+    return None, err or "Couldn't work out the server; set the Server ID under ⚙ › Discord Bot"
+
+
+def _perm_hint(err):
+    if err and ("50013" in err or "Missing Permissions" in err or "50001" in err):
+        return err + " - give the bot Manage Channels + Manage Webhooks (click Invite bot again under ⚙ › Discord Bot)"
+    return err
+
+
+def _category(cfg, gid, name, channels=None):
+    h = _bot_headers(cfg)
+    if channels is None:
+        channels, err = _dc_request("GET", f"{DISCORD_API}/guilds/{gid}/channels", headers=h)
+        if channels is None:
+            return None, _perm_hint(err)
+    for c in channels:
+        if c.get("type") == 4 and (c.get("name") or "").lower() == name.lower():
+            return c["id"], None
+    c, err = _dc_request("POST", f"{DISCORD_API}/guilds/{gid}/channels", {"name": name, "type": 4}, headers=h)
+    return (c or {}).get("id"), _perm_hint(err)
+
+
+def _make_channel(cfg, gid, cat_id, name, topic):
+    """Text channel + its own webhook (so alerts still arrive if the bot is offline)."""
+    h = _bot_headers(cfg)
+    ch, err = _dc_request("POST", f"{DISCORD_API}/guilds/{gid}/channels",
+                          {"name": _slug(name), "type": 0, "parent_id": cat_id, "topic": _trim(topic, 1000)}, headers=h)
+    if ch is None:
+        return None, _perm_hint(err)
+    wh, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch['id']}/webhooks",
+                          {"name": (cfg.get("discord_username") or "DKrypt webmon")[:80]}, headers=h)
+    hook = f"https://discord.com/api/webhooks/{wh['id']}/{wh['token']}" if wh and wh.get("token") else ""
+    if not hook:
+        add_log("WARN", f"Channel #{ch.get('name')} created, but no webhook: {_perm_hint(err)}")
+    return {"channel_id": ch["id"], "webhook_url": hook, "name": ch.get("name") or _slug(name)}, None
+
+
+def sync_group_channels(cfg=None):
+    """Create channels for new groups, rename, archive removed ones. Returns (ok, detail)."""
+    cfg = cfg or load_config()
+    if not cfg.get("discord_group_channels"):
+        return False, "Channel per group is off"
+    if not _bot_can_manage(cfg):
+        return False, "Needs the Discord bot (⚙ › Discord Bot) to create channels"
+    gid, err = _guild_id(cfg)
+    if not gid:
+        return False, err
+    h = _bot_headers(cfg)
+    with _gc_lock:
+        channels, err = _dc_request("GET", f"{DISCORD_API}/guilds/{gid}/channels", headers=h)
+        if channels is None:
+            return False, _perm_hint(err)
+        live = {c["id"]: c for c in channels}
+        rt = _dc_load_rt()
+        gmap = rt.setdefault("group_channels", {})
+        wanted = {}
+        for u in cfg.get("urls", []):
+            g = site_group(cfg, u)
+            wanted.setdefault(_slug(g), {"label": g, "urls": []})["urls"].append(u)
+        cat, err = _category(cfg, gid, GROUP_CATEGORY, channels)
+        if not cat:
+            return False, err
+        made, renamed, archived, restored = 0, 0, 0, 0
+        for key, w in wanted.items():
+            ent = gmap.get(key)
+            if not ent:
+                # Renamed group: same site(s) as an existing channel -> rename that one,
+                # so its history stays in one place.
+                for k2, e2 in list(gmap.items()):
+                    if k2 not in wanted and set(e2.get("urls") or []) & set(w["urls"]):
+                        ent = gmap[key] = gmap.pop(k2)
+                        break
+            if ent and ent.get("channel_id") not in live:
+                ent = None                       # channel was deleted in Discord: make a new one
+            if not ent:
+                topic = f"webmon alerts for {w['label']}: " + " · ".join(w["urls"])
+                ent, err = _make_channel(cfg, gid, cat, w["label"], topic)
+                if not ent:
+                    _dc_save_rt(rt)
+                    return False, err
+                ent["urls"] = w["urls"]
+                gmap[key] = ent
+                made += 1
+                continue
+            ent["urls"] = w["urls"]
+            c = live[ent["channel_id"]]
+            patch = {}
+            if c.get("parent_id") != cat:
+                patch["parent_id"] = cat
+                restored += 1
+            if c.get("name") != key:
+                patch["name"] = key
+                renamed += 1
+            if patch:
+                _dc_request("PATCH", f"{DISCORD_API}/channels/{ent['channel_id']}", patch, headers=h)
+            ent.pop("archived", None)
+        stale = [k for k in gmap if k not in wanted and not gmap[k].get("archived")]
+        if stale:
+            arch, err = _category(cfg, gid, ARCHIVE_CATEGORY, channels)
+            for k in stale:
+                if gmap[k].get("channel_id") in live and arch:
+                    _dc_request("PATCH", f"{DISCORD_API}/channels/{gmap[k]['channel_id']}", {"parent_id": arch}, headers=h)
+                gmap[k]["archived"] = True
+                archived += 1
+        _dc_save_rt(rt)
+    detail = (f"{len(wanted)} group channel(s): {made} created, {renamed} renamed, "
+              f"{archived} archived, {restored} restored")
+    if made or renamed or archived or restored:
+        add_log("INFO", f"Discord channels synced: {detail}")
+    return True, detail
+
+
+def _group_channel(cfg, url):
+    key = _slug(site_group(cfg, url))
+    ent = (_dc_load_rt().get("group_channels") or {}).get(key)
+    if ent and not ent.get("archived"):
+        return ent
+    ok, _ = _safe(sync_group_channels, cfg) or (False, "")
+    return ((_dc_load_rt().get("group_channels") or {}).get(key)) if ok else None
+
+
+def dc_send_group_copy(cfg, url, payload, files=None, components=None):
+    """Post the same alert to the site's group channel (bot with buttons, else its webhook)."""
+    if not cfg.get("discord_group_channels") or not _dc_enabled(cfg):
+        return None, "off"
+    ent = _group_channel(cfg, url)
+    if not ent:
+        return None, "no group channel"
+    body = {k: v for k, v in payload.items() if k != "thread_name"}
+    body.setdefault("allowed_mentions", {"parse": []})
+    if components and _bot_can_post(cfg):
+        msg, err = _dc_request("POST", f"{DISCORD_API}/channels/{ent['channel_id']}/messages",
+                               {**{k: v for k, v in body.items() if k not in ("username", "avatar_url")},
+                                "components": components}, files, None, _bot_headers(cfg))
+        if msg is not None:
+            return msg, None
+    if ent.get("webhook_url"):
+        body.setdefault("username", (cfg.get("discord_username") or "DKrypt webmon")[:80])
+        msg, err = _dc_request("POST", ent["webhook_url"], body, files, {"wait": "true"})
+        if msg is not None:
+            return msg, None
+    else:
+        err = "group channel has no webhook"
+    if err and ("10003" in err or "10015" in err):   # channel or webhook deleted: rebuild next time
+        with _gc_lock:
+            rt = _dc_load_rt()
+            (rt.get("group_channels") or {}).pop(_slug(site_group(cfg, url)), None)
+            _dc_save_rt(rt)
+    return None, err
+
+
+# ── Country feed ─────────────────────────────
+
+def _countries(cfg):
+    return [c.strip().upper() for c in re.split(r"[,\s]+", cfg.get("rlive_countries") or "") if c.strip()]
+
+
+def _country_channel(cfg, cc):
+    """Bot-made channel for a country (e.g. #australia), else the fallback webhook."""
+    rt = _dc_load_rt()
+    ent = (rt.get("country_channels") or {}).get(cc)
+    if ent:
+        return ent
+    if _bot_can_manage(cfg):
+        gid, err = _guild_id(cfg)
+        if gid:
+            with _gc_lock:
+                cat, err = _category(cfg, gid, COUNTRY_CATEGORY)
+                if cat:
+                    ent, err = _make_channel(cfg, gid, cat, COUNTRY_NAMES.get(cc, f"country-{cc.lower()}"),
+                                             f"New ransomware.live victims in {cc}, posted by webmon")
+                    if ent:
+                        rt = _dc_load_rt()
+                        rt.setdefault("country_channels", {})[cc] = ent
+                        _dc_save_rt(rt)
+                        return ent
+        add_log("WARN", f"Couldn't create the {cc} channel: {err}")
+    hook = (cfg.get("discord_country_webhook_url") or "").strip()
+    if dc_valid_hook(hook):
+        return {"webhook_url": hook}
+    return None
+
+
+def _seen_by_webmon(state, cfg, v):
+    """Did one of your own sites already report this victim? Returns (site, ts) or None."""
+    name = str(_v(v, "victim", "post_title")).strip().lower()
+    dom = str(_v(v, "website")).strip().lower().replace("www.", "")
+    for u, s_ in (state or {}).items():
+        for h in reversed((s_ or {}).get("history") or []):
+            for b in h.get("added") or []:
+                bl = b.lower()
+                if (dom and dom in bl) or (len(name) >= 5 and name in bl):
+                    return nickname_for(cfg, u), h.get("ts")
+    return None
+
+
+def rl_country_feed(cfg=None, force=False):
+    cfg = cfg or load_config()
+    if not (rl_enabled(cfg) and cfg.get("rlive_country_feed") and _dc_enabled(cfg)):
+        return 0
+    st = _rl_load()
+    if not force and time.time() - float(st.get("country_last_poll", 0)) < rl_interval(cfg) - 5:
+        return 0
+    st["country_last_poll"] = time.time()
+    seen_all = st.setdefault("country_seen", {})
+    posted = 0
+    now = datetime.now(timezone.utc)
+    months = {(now.year, now.month)}
+    if now.day <= 2:   # just after a month rolls over, also look at last month
+        prev = now.replace(day=1) - timedelta(days=1)
+        months.add((prev.year, prev.month))
+    state = load_state()
+    for cc in _countries(cfg):
+        victims = []
+        for y, m in sorted(months):
+            data, err = rl_get(cfg, "/victims/", {"country": cc, "year": y, "month": m}, ttl=0)
+            if data is None:
+                add_log("WARN", f"ransomware.live {cc} feed: {err}")
+                continue
+            victims += _rl_list(data)
+        seen = set(seen_all.get(cc, []))
+        first_run = cc not in seen_all
+        fresh = []
+        for v in victims:
+            vid = str(_v(v, "id") or f"{_v(v, 'victim')}@{_v(v, 'group')}")
+            if vid not in seen:
+                seen.add(vid)
+                fresh.append(v)
+        seen_all[cc] = list(seen)[-3000:]
+        if first_run:
+            add_log("INFO", f"ransomware.live {cc} feed started: {len(fresh)} existing victims skipped (no backlog)")
+            continue
+        fresh.sort(key=lambda v: str(_v(v, "discovered")))
+        ch = _country_channel(cfg, cc) if fresh else None
+        for v in fresh[:15]:
+            if ch and _safe(_post_country_victim, cfg, cc, ch, v, state):
+                posted += 1
+        if len(fresh) > 15 and ch:
+            _dc_post_to(cfg, ch, {"content": f"…and {len(fresh) - 15} more new {cc} victims on ransomware.live."})
+    _rl_save(st)
+    return posted
+
+
+def _dc_post_to(cfg, ch, payload, components=None):
+    if components and ch.get("channel_id") and _bot_can_post(cfg):
+        msg, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch['channel_id']}/messages",
+                               {**payload, "components": components, "allowed_mentions": {"parse": []}},
+                               None, None, _bot_headers(cfg))
+        if msg is not None:
+            return msg
+    if ch.get("webhook_url"):
+        msg, err = _dc_request("POST", ch["webhook_url"],
+                               {**payload, "username": (cfg.get("discord_username") or "DKrypt webmon")[:80],
+                                "allowed_mentions": {"parse": []}}, None, {"wait": "true"})
+        if msg is None:
+            add_log("ERROR", f"Country feed post failed: {err}")
+        return msg
+    return None
+
+
+def _post_country_victim(cfg, cc, ch, v, state):
+    name, group = _v(v, "victim", "post_title"), _v(v, "group", "group_name")
+    link = _v(v, "permalink")
+    seen = _seen_by_webmon(state, cfg, v)
+    lines = [f"Claimed by **{_md(group)}**"]
+    if seen:
+        lines.append(f"👁️ Already reported by webmon on **{_md(seen[0])}** {_rel(seen[1])}")
+    embed = {
+        "title": _trim(f"🌐 {name}", 256), "color": DC_BLUE if seen else DC_AMBER,
+        "description": "\n".join(lines), "timestamp": _utc_iso(),
+        "fields": [f for f in (
+            {"name": "Sector", "value": _trim(_md(_v(v, "activity")), 1024), "inline": True} if _v(v, "activity") else None,
+            {"name": "Website", "value": _trim(_v(v, "website"), 1024), "inline": True} if _v(v, "website") else None,
+            {"name": "Discovered", "value": str(_v(v, "discovered"))[:16], "inline": True} if _v(v, "discovered") else None,
+        ) if f],
+        "footer": {"text": f"ransomware.live · {cc} feed"},
+    }
+    if link:
+        embed["url"] = link
+    if str(_v(v, "screenshot")).startswith("http"):
+        embed["image"] = {"url": _v(v, "screenshot")}
+    comps = None
+    if _bot_can_post(cfg):
+        block = " · ".join(x for x in (name, _v(v, "website"), f"{group} (ransomware.live)") if x)
+        key = register_entries(link or f"rlive:{group}", [block])[0]
+        with _dl_lock:
+            data = _dl_load()
+            if key in data["entries"]:
+                data["entries"][key]["site"] = f"{group} (ransomware.live)"
+                _dl_save(data)
+        comps = _components([_btn("⏰", "Track deadline", f"t:{key}")])
+    return _dc_post_to(cfg, ch, {"embeds": [embed]}, comps) is not None
+
+
+# ── ransomware.live watch list (its own keywords, its own channel) ──
+
+def rl_watch_channel(cfg):
+    """#rl-watch made by the bot; else the keyword webhook; else main."""
+    ent = (_dc_load_rt().get("country_channels") or {}).get("_watch")
+    if ent:
+        return ent
+    if _bot_can_manage(cfg):
+        gid, err = _guild_id(cfg)
+        if gid:
+            with _gc_lock:
+                cat, err = _category(cfg, gid, COUNTRY_CATEGORY)
+                if cat:
+                    ent, err = _make_channel(cfg, gid, cat, "rl-watch",
+                                             "Hits for the ransomware.live watch list (/rlwatch), posted by webmon")
+                    if ent:
+                        rt = _dc_load_rt()
+                        rt.setdefault("country_channels", {})["_watch"] = ent
+                        _dc_save_rt(rt)
+                        return ent
+    hook = _dc_hook(cfg, "keyword")
+    return {"webhook_url": hook} if hook else None
 
 
 # ─────────────────────────────────────────────
@@ -3390,7 +3813,8 @@ def bot_invite_url(token):
         if cid.isdigit():
             # 1.7: View Channel, Send Messages, Embed Links, Attach Files, Read Message
             # History, Create Public Threads, Send Messages in Threads (forum posts)
-            perms = 1024 | 2048 | 16384 | 32768 | 65536 | (1 << 35) | (1 << 38)
+            # 1.8: + Manage Channels and Manage Webhooks (channel per group, country feed)
+            perms = 16 | 1024 | 2048 | 16384 | 32768 | 65536 | (1 << 29) | (1 << 35) | (1 << 38)
             return (f"https://discord.com/oauth2/authorize?client_id={cid}"
                     f"&scope=bot+applications.commands&permissions={perms}")
     except Exception:
@@ -3925,6 +4349,50 @@ def _build_bot():
              "url": f"https://www.ransomware.live/group/{requests.utils.quote(name.strip().lower())}",
              "color": DC_PURPLE, "fields": fields, "footer": {"text": "Source: ransomware.live"}}
         await inter.followup.send(embed=emb(e))
+
+    rlw = app_commands.Group(name="rlwatch", description="Watch list for the ransomware.live feed")
+
+    @rlw.command(name="add", description="Alert in #rl-watch when ransomware.live lists this name or domain")
+    async def rlw_add(inter: discord.Interaction, keyword: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        kws = cfg.get("rlive_watch_keywords", [])
+        if any(k.lower() == keyword.strip().lower() for k in kws):
+            return await inter.response.send_message("Already on the watch list.", ephemeral=True)
+        cfg["rlive_watch_keywords"] = kws + [keyword.strip()]
+        save_config(cfg)
+        add_log("INFO", f"ransomware.live watch added from Discord: {keyword}")
+        note = "" if rl_enabled(cfg) else "\n⚠️ The ransomware.live feed is off in webmon (⚙ › ransomware.live feed)."
+        await inter.response.send_message(f"👀 Watching ransomware.live for **{_md(keyword)}**{note}")
+
+    async def rlw_ac(inter, current):
+        cur = (current or "").lower()
+        return [app_commands.Choice(name=_trim(k, 100), value=_trim(k, 100))
+                for k in load_config().get("rlive_watch_keywords", []) if cur in k.lower()][:25]
+
+    @rlw.command(name="remove", description="Remove a name from the ransomware.live watch list")
+    @app_commands.autocomplete(keyword=rlw_ac)
+    async def rlw_remove(inter: discord.Interaction, keyword: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        cfg["rlive_watch_keywords"] = [k for k in cfg.get("rlive_watch_keywords", []) if k.lower() != keyword.lower()]
+        save_config(cfg)
+        await inter.response.send_message(f"🗑️ No longer watching ransomware.live for **{_md(keyword)}**")
+
+    @rlw.command(name="list", description="Show the ransomware.live watch list")
+    async def rlw_list(inter: discord.Interaction):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        kws = cfg.get("rlive_watch_keywords", [])
+        e = {"title": "👀 ransomware.live watch list", "color": DC_BLUE,
+             "description": _trim("\n".join(f"• **{_md(k)}**" for k in kws) or "Empty. Add with /rlwatch add.", 4000),
+             "footer": {"text": f"Checked every {rl_interval(cfg) // 60} min · hits go to #rl-watch"}}
+        await inter.response.send_message(embed=emb(e))
+
+    tree.add_command(rlw)
 
     async def setup_hook():
         gid = (load_config().get("discord_bot_guild_id") or "").strip()
@@ -4620,6 +5088,16 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     </div>
                 </div>
 
+                <div class="sub">Channel per group (needs the bot)</div>
+                <label class="toggle" style="margin-bottom:12px;">
+                    <input type="checkbox" data-cfg="discord_group_channels">
+                    <div><div class="toggle-title">📂 Also post each alert to a channel for its group</div>
+                    <div class="toggle-hint">The bot makes a channel per group in a "Leak sites" category, with its own webhook so alerts still arrive if the bot is offline. Your main / forum channel keeps getting every alert too, so you can compare. Removed groups move to "Archive". Needs Manage Channels + Manage Webhooks: click Invite bot again under ⚙ › Discord Bot.</div></div>
+                </label>
+                <div class="form-hint" style="margin:0 0 8px;">Channel names. Sites with the same name share a channel (e.g. a group's blog and its disclosures page).</div>
+                <ul class="url-list" id="groupList" style="margin-bottom:10px;"></ul>
+                <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/channels/sync', 'Channels synced')">📂 Create / sync channels now</button>
+
                 <div class="sub">What gets sent</div>
                 <div class="toggles">
                     <label class="toggle"><input type="checkbox" data-cfg="seizure_detection">
@@ -4679,7 +5157,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     <div><div class="toggle-title">🔘 Bot posts alerts, with buttons</div>
                     <div class="toggle-hint">While the bot is online it sends change and keyword alerts itself, with ⏰ Track deadline, ✅ Reviewed and ⏸ Pause site buttons. Webhooks take over if it's offline. After updating, click Invite bot again so it can post in forum threads.</div></div>
                 </label>
-                <div class="callout">Optional. Lets you run <code>/status</code> <code>/check</code> <code>/pause</code> <code>/resume</code> <code>/priority</code> <code>/track</code> <code>/deadlines</code> <code>/search</code> <code>/group</code> <code>/screenshot</code> <code>/changes</code> <code>/digest</code> <code>/monitor</code> <code>/keyword</code> from Discord. Needs <code>pip install discord.py</code>. <span id="botDetail"></span></div>
+                <div class="callout">Optional. Lets you run <code>/status</code> <code>/check</code> <code>/pause</code> <code>/resume</code> <code>/priority</code> <code>/track</code> <code>/deadlines</code> <code>/search</code> <code>/group</code> <code>/rlwatch</code> <code>/screenshot</code> <code>/changes</code> <code>/digest</code> <code>/monitor</code> <code>/keyword</code> from Discord. Needs <code>pip install discord.py</code>. <span id="botDetail"></span></div>
                 <div class="two-col">
                     <div class="form-group">
                         <label class="form-label">Bot token</label>
@@ -4721,8 +5199,43 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     <label class="toggle"><input type="checkbox" data-cfg="rlive_enrich">
                         <div><div class="toggle-title">🌐 Victim lookups on alerts</div><div class="toggle-hint">New-entry cards in Discord show what ransomware.live knows: other groups claiming the same victim, sector and country. Needs a domain in the entry.</div></div></label>
                     <label class="toggle"><input type="checkbox" data-cfg="rlive_keyword_watch">
-                        <div><div class="toggle-title">🚨 Keyword watch across all groups</div><div class="toggle-hint">Every 30 min, your Keyword Watch list is checked against ransomware.live's newest claims, so you hear about a client even on a site you don't monitor. Posts to the Discord keyword channel only.</div></div></label>
+                        <div><div class="toggle-title">🚨 Keyword watch across all groups</div><div class="toggle-hint">On every check (interval below), your Keyword Watch list is checked against ransomware.live's newest claims, so you hear about a client even on a site you don't monitor. Posts to the Discord keyword channel only.</div></div></label>
                 </div>
+                <div class="form-group">
+                    <label class="form-label">Check ransomware.live every</label>
+                    <select class="form-select" data-cfg="rlive_poll_minutes" data-type="number" onchange="rlEstimate()">
+                        <option value="1">1 minute</option><option value="2">2 minutes</option>
+                        <option value="5">5 minutes</option><option value="10">10 minutes</option>
+                        <option value="15">15 minutes</option><option value="30">30 minutes</option>
+                    </select>
+                    <div class="form-hint" id="rlEstimate"></div>
+                </div>
+
+                <div class="sub">Country channels</div>
+                <label class="toggle" style="margin-bottom:12px;">
+                    <input type="checkbox" data-cfg="rlive_country_feed" onchange="rlEstimate()">
+                    <div><div class="toggle-title">🌏 Post new victims in these countries to their own channel</div>
+                    <div class="toggle-hint">e.g. #australia, made by the bot in a "ransomware.live" category. Starts from when you switch it on (no backlog). Each post says if webmon already saw it, and has a ⏰ Track button.</div></div>
+                </label>
+                <div class="two-col">
+                    <div class="form-group">
+                        <label class="form-label">Countries (2-letter codes)</label>
+                        <input type="text" class="form-input" data-cfg="rlive_countries" placeholder="AU, NZ" onchange="rlEstimate()">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Fallback webhook (only without the bot)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_country_webhook_url" placeholder="optional">
+                    </div>
+                </div>
+
+                <div class="sub">ransomware.live watch list</div>
+                <div class="form-hint" style="margin:0 0 10px;">Names checked only against ransomware.live, separate from Keyword Watch. Hits go to #rl-watch. Also managed in Discord with <code>/rlwatch add</code>.</div>
+                <div class="form-row" style="margin-bottom:10px;">
+                    <div class="form-group"><input type="text" id="newRlKw" class="form-input" placeholder="company name or domain"></div>
+                    <button class="btn btn-discord btn-sm" onclick="addRlKw()">+ ADD</button>
+                </div>
+                <ul class="url-list" id="rlKwList" style="margin-bottom:14px;"></ul>
+
                 <div class="btn-wrap">
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/rlive/test', 'Key works')">✅ Test key</button>
                 </div>
@@ -4789,6 +5302,9 @@ async function loadConfig() {
     renderPrioritySummary();
     populateSettings();
     updateTabDots();
+    if (!document.activeElement || !document.activeElement.dataset || document.activeElement.dataset.gi === undefined) renderGroupList();
+    renderRlKw();
+    rlEstimate();
 
     document.getElementById('interval').value = CFG.interval_seconds || 1800;
     document.getElementById('textOnly').value = String(CFG.text_only !== false);
@@ -5344,6 +5860,67 @@ async function openSite(encUrl) {
 
 function closeModal() { document.getElementById('modal').classList.remove('open'); }
 
+// ─── 1.8: group channel names, ransomware.live watch list ───
+function renderGroupList() {
+    const el = document.getElementById('groupList');
+    if (!el) return;
+    const urls = CFG.urls || [];
+    if (!urls.length) { el.innerHTML = '<li class="dl-empty">No sites yet.</li>'; return; }
+    el.innerHTML = urls.map((u, i) => {
+        const g = siteCfg(u).group || nick(u) || '';
+        const slug = (g || 'group').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        return `<li class="url-item" style="padding:8px 2px;">
+            <div class="url-info"><div class="url-text" style="color:var(--text-dim);margin:0;">${escHtml(nick(u) || u)}</div></div>
+            <div style="display:flex;align-items:center;gap:6px;flex:1;max-width:320px;">
+                <span style="color:var(--text-dim);">#</span>
+                <input class="form-input" style="padding:6px 10px;font-size:12px;" value="${escHtml(g)}" title="#${escHtml(slug)}"
+                    onchange="setGroup(${i}, this.value)" ${document.activeElement && document.activeElement.dataset && document.activeElement.dataset.gi == i ? '' : ''} data-gi="${i}">
+            </div></li>`;
+    }).join('');
+}
+async function setGroup(i, val) {
+    const url = (CFG.urls || [])[i];
+    const d = await api('/api/site_group', 'POST', { url, group: val });
+    if (d.ok) toast('Channel: #' + d.channel); else toast(d.error || 'Error', 'error');
+}
+function renderRlKw() {
+    const el = document.getElementById('rlKwList');
+    if (!el) return;
+    const kws = CFG.rlive_watch_keywords || [];
+    el.innerHTML = kws.length ? kws.map((k, i) => `<li class="url-item" style="padding:8px 2px;">
+        <div class="url-info"><div class="url-text" style="color:#aab2ff;margin:0;">${escHtml(k)}</div></div>
+        <button class="btn btn-red btn-sm" onclick="removeRlKw(${i})">✕</button></li>`).join('')
+        : '<li class="dl-empty">Nothing on the watch list.</li>';
+}
+async function addRlKw() {
+    const inp = document.getElementById('newRlKw');
+    const kw = inp.value.trim();
+    if (!kw) return;
+    const kws = (CFG.rlive_watch_keywords || []).slice();
+    if (kws.some(k => k.toLowerCase() === kw.toLowerCase())) { toast('Already on the list', 'error'); return; }
+    kws.push(kw);
+    await api('/api/config', 'POST', { rlive_watch_keywords: kws });
+    CFG.rlive_watch_keywords = kws; inp.value = ''; renderRlKw(); toast('Watching: ' + kw);
+}
+async function removeRlKw(i) {
+    const kws = (CFG.rlive_watch_keywords || []).slice(); kws.splice(i, 1);
+    await api('/api/config', 'POST', { rlive_watch_keywords: kws });
+    CFG.rlive_watch_keywords = kws; renderRlKw();
+}
+function rlEstimate() {
+    const el = document.getElementById('rlEstimate');
+    if (!el) return;
+    const mins = parseInt(document.querySelector('[data-cfg="rlive_poll_minutes"]').value || '30', 10);
+    const countries = (document.querySelector('[data-cfg="rlive_countries"]').value || '').split(/[,\s]+/).filter(Boolean).length;
+    const feed = document.querySelector('[data-cfg="rlive_country_feed"]').checked;
+    const perPoll = 1 + (feed ? countries : 0);
+    const month = Math.round(perPoll * 30 * 1440 / mins);
+    const over = month > 500000;
+    el.innerHTML = `About <b>${month.toLocaleString()}</b> calls a month (${perPoll} per check). Fair use is about 500,000 a month.`
+        + (over ? ' <span style="color:var(--red);">That is over it: pick a longer interval or fewer countries.</span>' : '')
+        + (mins < 5 ? ' Checking faster than ransomware.live updates won\'t find claims sooner.' : '');
+}
+
 // ─── Deadlines (1.7) ───
 let DEADLINES = [];
 let TRACK_BLOCKS = [];
@@ -5461,6 +6038,7 @@ function clearLog() {
 document.getElementById('newUrl').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
 document.getElementById('newNick').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
 document.getElementById('newKeyword').addEventListener('keypress', e => { if (e.key === 'Enter') addKeyword(); });
+document.getElementById('newRlKw').addEventListener('keypress', e => { if (e.key === 'Enter') addRlKw(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeSettings(); } });
 
 // ─── Tor ───
@@ -5728,6 +6306,8 @@ def add_url():
         cfg.setdefault("nicknames", {})[url] = nickname
     save_config(cfg)
     add_log("INFO", f"Site added: {nickname + ' ' if nickname else ''}({url})")
+    if cfg.get("discord_group_channels"):
+        _in_background(sync_group_channels)
     return jsonify({"ok": True})
 
 
@@ -5765,6 +6345,8 @@ def remove_url():
         save_state(state)
         shutil.rmtree(shot_history_dir(removed), ignore_errors=True)
         add_log("INFO", f"Site removed: {removed}")
+        if cfg.get("discord_group_channels"):
+            _in_background(sync_group_channels)
     return jsonify({"ok": True})
 
 
@@ -5783,6 +6365,8 @@ def set_nickname():
         cfg["nicknames"].pop(url, None)  # clearing the nickname
     save_config(cfg)
     add_log("INFO", f"Nickname for {url} set to '{nickname or '(none)'}'")
+    if cfg.get("discord_group_channels"):
+        _in_background(sync_group_channels)
     return jsonify({"ok": True})
 
 
@@ -5959,6 +6543,32 @@ def deadlines_add():
 def deadlines_remove():
     ok = remove_deadline((request.json or {}).get("id", ""), by="dashboard")
     return jsonify({"ok": ok})
+
+
+@app.route("/api/site_group", methods=["POST"])
+def set_site_group():
+    """1.8: the Discord channel a site posts to. Sites with the same name share one."""
+    cfg = load_config()
+    data = request.json or {}
+    url = (data.get("url") or "").strip()
+    if url not in cfg["urls"]:
+        return jsonify({"ok": False, "error": "Unknown URL"})
+    site = cfg.setdefault("sites", {}).setdefault(url, {})
+    g = (data.get("group") or "").strip()
+    if g and g != nickname_for(cfg, url):
+        site["group"] = g
+    else:
+        site.pop("group", None)
+    save_config(cfg)
+    if cfg.get("discord_group_channels"):
+        _in_background(sync_group_channels)
+    return jsonify({"ok": True, "channel": _slug(site_group(cfg, url))})
+
+
+@app.route("/api/discord/channels/sync", methods=["POST"])
+def discord_channels_sync():
+    ok, detail = sync_group_channels(load_config())
+    return jsonify({"ok": ok, "detail": detail if ok else None, "error": None if ok else detail})
 
 
 @app.route("/api/rlive/test", methods=["POST"])

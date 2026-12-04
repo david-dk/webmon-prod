@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.8.0 (2026-12-05)
+
+- Channel per group: with the bot, webmon makes a Discord channel for each
+  group you monitor (in a "Leak sites" category) and posts each alert there
+  as well as to your main / forum channel, so you can compare. Sites with the
+  same channel name share one; renamed groups are renamed; removed groups move
+  to "Archive". Each channel gets its own webhook, so alerts still arrive if
+  the bot is offline. Set names under ⚙ › Discord.
+- Country channels from ransomware.live: new victims in the countries you
+  pick (AU by default) post to their own channel, e.g. #australia. No
+  backlog; each post says if webmon already saw the victim and has a ⏰ Track
+  button.
+- ransomware.live watch list: names checked only against ransomware.live,
+  managed under ⚙ or with /rlwatch add / remove / list. Hits go to #rl-watch.
+- ransomware.live can now be checked every 1 to 30 minutes, with a monthly
+  call estimate shown against the fair-use figure.
+- Click "Invite bot" again after updating: the bot now needs Manage Channels
+  and Manage Webhooks.
+
 ## v1.7.0 (2026-12-05)
 
 - ⏰ Deadlines: click ⏰ next to a new entry (site page, or the button on a

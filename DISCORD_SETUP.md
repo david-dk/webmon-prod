@@ -79,6 +79,7 @@ The bot lets you control webmon from Discord (including your phone):
 | `/track entry` / `/untrack` / `/deadlines` | Follow a victim's publication deadline |
 | `/search acme` | Your sites' history, plus ransomware.live if set up |
 | `/group akira` | A group's profile from ransomware.live |
+| `/rlwatch add` / `remove` / `list` | Names to watch for on ransomware.live (hits in #rl-watch) |
 
 Site names autocomplete from your nicknames.
 
@@ -118,11 +119,27 @@ After updating to 1.7, click **Invite bot to server** again and authorise.
 That gives the bot permission to post in forum threads. Until then, alerts
 in a forum channel still arrive by webhook, just without buttons.
 
+## Channel per group (1.8)
+
+1. Click **Invite bot to server** again under **⚙ › Discord Bot** and
+   authorise. The bot now asks for **Manage Channels** and **Manage
+   Webhooks**. If you gave it Administrator, skip this.
+2. Under **⚙ › Discord**, tick **Also post each alert to a channel for its
+   group**, check the channel names (sites with the same name share a
+   channel), and click **Create / sync channels now**.
+
+The bot makes a **Leak sites** category with one channel per group. Alerts
+still go to your main or forum channel as well, so you can compare the two.
+Adding, renaming or removing a site creates, renames or archives its channel.
+
 ## ransomware.live (1.7)
 
 1. Sign up at my.ransomware.live and generate an API key (free).
 2. In webmon, go to **⚙ › ransomware.live feed**, paste the key, tick **Enabled**,
    and click **Test key**.
+3. Optional: tick **Post new victims in these countries to their own
+   channel** (AU is filled in) and pick how often to check (1 to 30 minutes).
+   The bot creates #australia in a **ransomware.live** category.
 
 ## What each alert looks like
 

@@ -203,10 +203,16 @@ others fall back to it.
 Discord alert) to get reminders at 24h, 1h and when its publication deadline
 passes. Only entries you pick are tracked.
 
-**ransomware.live (1.7).** With a free PRO API key (⚙ › ransomware.live),
+**Channel per group (1.8).** With the bot, each monitored group gets its own
+channel (in a "Leak sites" category) that receives a copy of its alerts,
+alongside the main or forum channel.
+
+**ransomware.live (1.7).** With a free PRO API key (⚙ › ransomware.live feed),
 `/search` and `/group` cover every group ransomware.live tracks, new-entry
 cards show other groups' claims on the same victim, and the keyword list is
-checked against new claims every 30 minutes. It's a Discord-only feed:
+checked against new claims on every check (every 1 to 30 minutes). 1.8 adds
+country channels (e.g. #australia) and a separate watch list (`/rlwatch`,
+hits in #rl-watch). It's a Discord-only feed:
 nothing is stored in webmon's sites or history, and its alerts go to Discord
 only.
 
