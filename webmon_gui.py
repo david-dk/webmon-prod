@@ -14,6 +14,8 @@ set in .env next to this file and loaded by the systemd service):
   WEBMON_SNAPSHOTS  default ~/webmon_snapshots
   WEBMON_AUTOSTART  1 (default) starts monitoring on launch; 0 waits for the button
   WEBMON_DISCORD_STATE  default: next to WEBMON_STATE, ending _discord.json
+  WEBMON_DEADLINES      default: next to WEBMON_STATE, ending _deadlines.json
+  WEBMON_RLIVE_STATE    default: next to WEBMON_STATE, ending _rlive.json
 
 Discord (1.6): webhook alerts need nothing extra. pillow (screenshot previews)
 and discord.py (optional slash-command bot) are in requirements.txt. Setup
@@ -52,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -152,6 +154,13 @@ DEFAULT_CONFIG = {
     "discord_bot_token": "",
     "discord_bot_guild_id": "",           # your server ID: commands appear instantly
     "discord_bot_role_id": "",            # optional: only this role may use commands
+    "discord_bot_alerts": True,           # 1.7: bot posts alerts itself, with buttons
+    "discord_deadline_webhook_url": "",   # 1.7: optional channel for deadline reminders
+    # ── 1.7: ransomware.live PRO API (free key from my.ransomware.live) ──
+    "rlive_enabled": False,
+    "rlive_api_key": "",
+    "rlive_enrich": True,                 # "also on ransomware.live" lines on new-entry cards
+    "rlive_keyword_watch": True,          # keyword watch across every group, every 30 min
     # dev 1.39: PRIORITY sites. Second, independent escalation path. Keywords
     # fire when a watched NAME appears anywhere; priority fires on ANY change to
     # a specific page you've flagged. Both land in the keyword chat + HA webhook.
@@ -1638,6 +1647,7 @@ def _dc_hook(cfg, kind):
         "ops": [ops, main],
         "status": [status, ops, main],
         "digest": [main],
+        "deadline": [(cfg.get("discord_deadline_webhook_url") or "").strip(), kw, main],
     }.get(kind, [main])
     for h in order:
         if dc_valid_hook(h):
@@ -1650,7 +1660,7 @@ def _dc_is_forum(cfg, hook):
     return bool(cfg.get("discord_forum_threads")) and hook == main
 
 
-def _dc_request(method, url, payload=None, files=None, params=None):
+def _dc_request(method, url, payload=None, files=None, params=None, headers=None):
     """Call the Discord API. Returns (json_or_{}, None) or (None, error_text).
     Retries on rate limits (429) using Discord's retry_after."""
     for _ in range(4):
@@ -1659,9 +1669,11 @@ def _dc_request(method, url, payload=None, files=None, params=None):
                 multipart = {"payload_json": (None, json.dumps(payload or {}), "application/json")}
                 for i, (fname, data, mime) in enumerate(files):
                     multipart[f"files[{i}]"] = (fname, data, mime)
-                r = requests.request(method, url, params=params, files=multipart, timeout=90)
+                r = requests.request(method, url, params=params, files=multipart, timeout=90, headers=headers)
+            elif method == "GET":
+                r = requests.request(method, url, params=params, timeout=20, headers=headers)
             else:
-                r = requests.request(method, url, params=params, json=payload or {}, timeout=20)
+                r = requests.request(method, url, params=params, json=payload or {}, timeout=20, headers=headers)
         except Exception as e:
             return None, str(e)
         if r.status_code == 429:
@@ -1695,13 +1707,25 @@ def _dc_request(method, url, payload=None, files=None, params=None):
 _THREAD_GONE_CODES = ("code 10003)", "code 50083)", "code 160005)")
 
 
-def dc_send(cfg, kind, payload, files=None, thread_key=None, thread_name=None):
+def dc_send(cfg, kind, payload, files=None, thread_key=None, thread_name=None, components=None):
     """Post a message to the right webhook. In forum mode, routes into (and
-    creates on first use) a thread per thread_key. Returns (message_json, err)."""
+    creates on first use) a thread per thread_key. Returns (message_json, err).
+
+    1.7: when buttons are passed and the bot is online, the bot posts it (same
+    channel / thread) so the buttons work; otherwise the webhook posts it
+    without buttons."""
     hook = _dc_hook(cfg, kind)
     if not hook:
         return None, "Discord webhook not configured"
     payload = dict(payload)
+    if components and _bot_can_post(cfg):
+        with _dc_lock:
+            msg, err = _bot_send(cfg, hook, payload, files, thread_key, thread_name,
+                                 components, _dc_is_forum(cfg, hook))
+        if msg is not None:
+            return msg, None
+        add_log("WARN", f"Bot couldn't post this alert ({err}); sent by webhook without buttons. "
+                        f"Re-invite the bot from ⚙ › Discord Bot if it lacks permissions.")
     payload.setdefault("username", (cfg.get("discord_username") or "DKrypt webmon")[:80])
     if (cfg.get("discord_avatar_url") or "").startswith("http"):
         payload.setdefault("avatar_url", cfg["discord_avatar_url"])
@@ -1804,7 +1828,7 @@ def _codeblock(lines, limit):
     return ("```diff\n" + "\n".join(out) + "\n```" if out else ""), len(lines)
 
 
-def build_change_embeds(cfg, url, diff, when_iso=None, history=None, image_ref=None, test=False):
+def build_change_embeds(cfg, url, diff, when_iso=None, history=None, image_ref=None, test=False, enrich=None):
     """Build the change alert. Returns (embeds, overflow_text_or_None)."""
     name = nickname_for(cfg, url)
     added = list(diff.get("added") or [])
@@ -1827,6 +1851,12 @@ def build_change_embeds(cfg, url, diff, when_iso=None, history=None, image_ref=N
         for b in added[:DC_MAX_CARDS]:
             hit = any(k in b.lower() for k in kws)
             desc = ("🚨 " if hit else "🆕 ") + "**" + _md(_trim(b, 280)) + "**"
+            found = (enrich or {}).get(b) or []
+            if found:
+                # 1.7: what ransomware.live knows about this victim (other claims, sector, country)
+                desc += "\n🌐 " + "\n🌐 ".join(rl_victim_line(v) for v in found[:2])
+                if len(found) > 2:
+                    desc += f"\n🌐 …{len(found) - 2} more on ransomware.live"
             if card_budget - len(desc) < 0:
                 break
             card_budget -= len(desc)
@@ -1881,8 +1911,9 @@ def dc_notify_change(cfg, url, diff, entry=None, test=False):
     files, ref = ([], None)
     if cfg.get("discord_screenshots", True):
         files, ref = _dc_screenshot_files(cfg, url)
+    enrich = _safe(rl_enrich_blocks, cfg, (diff.get("added") or [])[:DC_MAX_CARDS]) or {}
     embeds, overflow = build_change_embeds(
-        cfg, url, diff, entry.get("last_changed"), entry.get("history"), ref, test)
+        cfg, url, diff, entry.get("last_changed"), entry.get("history"), ref, test, enrich)
     txt = [("changes.txt", overflow.encode("utf-8"), "text/plain")] if overflow else []
     name = nickname_for(cfg, url)
     n_add, n_rem = len(diff.get("added") or []), len(diff.get("removed") or [])
@@ -1890,14 +1921,28 @@ def dc_notify_change(cfg, url, diff, entry=None, test=False):
                if n_add else f"{'🧪 ' if test else ''}🗑️ **{_md(_trim(name, 80))}**: {n_rem} entr{'y' if n_rem == 1 else 'ies'} removed")
     payload = {"content": content, "embeds": embeds}
     tkey, tname = ("test", "🧪 Tests") if test else _site_thread(cfg, url)
+    comps = _alert_buttons(cfg, url, diff.get("added") or [], entry.get("last_changed"))
 
-    msg, err = dc_send(cfg, "site", payload, files + txt, tkey, tname)
+    msg, err = dc_send(cfg, "site", payload, files + txt, tkey, tname, components=comps)
     if msg is None and err and err.startswith("HTTP 413"):
         # Upload too big for this server: drop the images, keep the text.
         for e in embeds:
             e.pop("image", None)
-        msg, err = dc_send(cfg, "site", payload, txt, tkey, tname)
+        msg, err = dc_send(cfg, "site", payload, txt, tkey, tname, components=comps)
     return msg is not None, (err or "sent")
+
+
+def _alert_buttons(cfg, url, new_blocks, seen_iso=None):
+    """1.7: ⏰ per new entry (up to 9), then ✅ Reviewed and ⏸ Pause site."""
+    if not _bot_can_post(cfg):
+        return None
+    shown = list(new_blocks)[:DC_MAX_CARDS]
+    keys = register_entries(url, shown, seen_iso)
+    btns = [_btn("⏰", f"{i + 1}. {b}" if len(shown) > 1 else "Track deadline", f"t:{k}")
+            for i, (k, b) in enumerate(zip(keys, shown))]
+    btns += [_btn("✅", "Reviewed", f"r:{url_to_filename(url)[:12]}", style=3),
+             _btn("⏸️", "Pause site", f"p:{url_to_filename(url)[:12]}")]
+    return _components(btns)
 
 
 # ── Keyword + seizure alerts (loud) ──────────
@@ -1957,7 +2002,9 @@ def dc_notify_escalation(cfg, url, diff, hits, reason, test=False):
     content = f"{mention} 🚨 {short} on **{_md(_trim(name, 80))}**".strip()
     payload = {"content": content, "embeds": [embed], "allowed_mentions": allowed}
     tkey, tname = ("test", "🧪 Tests") if test else _site_thread(cfg, url)
-    msg, err = dc_send(cfg, "keyword", payload, files, tkey, tname)
+    track = [b for _, b in (hits or [])] or list(diff.get("added") or [])
+    msg, err = dc_send(cfg, "keyword", payload, files, tkey, tname,
+                       components=_alert_buttons(cfg, url, track))
     return msg is not None, (err or "sent")
 
 
@@ -2342,6 +2389,562 @@ def dc_sample(cfg):
         kw = cfg["keywords"][0]
         dc_notify_keywords(cfg, url, [(kw, f"Sample entry mentioning {kw}")], test=True)
     return ok, detail
+
+
+# ─────────────────────────────────────────────
+# 1.7: BOT-SENT ALERTS (buttons) + DEADLINE TRACKER
+# ─────────────────────────────────────────────
+# When the Discord bot is online, change / keyword / deadline alerts are
+# posted BY THE BOT (same look, same channels as the webhooks) so they can
+# carry buttons: ⏰ Track deadline, ✅ Reviewed, ⏸ Pause site. If the bot is
+# off or a post fails, the webhook sends it as before, just without buttons.
+#
+# Deadlines: you pick which victims to follow (⏰ in Discord or on the
+# dashboard, or /track). webmon reads the publication deadline from the entry
+# text, or asks for one, then sends reminders at 24h and 1h and when it passes.
+
+DISCORD_API = "https://discord.com/api/v10"
+DEADLINES_FILE = os.path.expanduser(_env(
+    "WEBMON_DEADLINES", os.path.splitext(STATE_FILE)[0] + "_deadlines.json"))
+_dl_lock = threading.RLock()
+DEADLINE_STAGES = (("24h", 86400), ("1h", 3600), ("passed", 0))
+ENTRY_REGISTRY_LIMIT = 3000
+
+_MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+_DT_ISO_RE = re.compile(
+    r"\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*(UTC|GMT|Z)?", re.I)
+_DT_DMY_RE = re.compile(
+    r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})(?:[ ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?", re.I)
+_DT_MON_RE = re.compile(
+    r"\b(?:(\d{1,2})\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:(\d{1,2}),?\s+)?(\d{4})"
+    r"(?:[ ,]+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?)?", re.I)
+_DUR_PART_RE = re.compile(r"(\d+)\s*(d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\b", re.I)
+
+
+def _utc_epoch(y, mo, d, h=0, mi=0, s=0):
+    try:
+        return int(datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(s or 0),
+                            tzinfo=timezone.utc).timestamp())
+    except Exception:
+        return None
+
+
+def parse_deadline(text, seen_epoch=None):
+    """Find a publication deadline in an entry's text. Leak sites almost always
+    show UTC, so times without a zone are read as UTC. Falls back to a
+    countdown ("2d 4h 10m") counted from when the entry was seen."""
+    text = text or ""
+    for rx, order in ((_DT_ISO_RE, "ymd"), (_DT_DMY_RE, "dmy")):
+        m = rx.search(text)
+        if m:
+            g = m.groups()
+            y, mo, d = (g[0], g[1], g[2]) if order == "ymd" else (g[2], g[1], g[0])
+            e = _utc_epoch(y, mo, d, g[3], g[4], g[5])
+            if e:
+                return e
+    m = _DT_MON_RE.search(text)
+    if m:
+        day = m.group(1) or m.group(3)
+        if day:
+            e = _utc_epoch(m.group(4), _MONTHS[m.group(2).lower()[:3]], day, m.group(5), m.group(6), m.group(7))
+            if e:
+                return e
+    m = _COUNTDOWN_RE.search(text)
+    if m:
+        secs = 0
+        for n, unit in _DUR_PART_RE.findall(m.group(0)):
+            u = unit[0].lower()
+            secs += int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u]
+        if not secs:
+            hh = re.match(r"(\d+):(\d{2}):(\d{2})", m.group(0))
+            if hh:
+                secs = int(hh.group(1)) * 3600 + int(hh.group(2)) * 60 + int(hh.group(3))
+        if secs:
+            return int(seen_epoch or _now_epoch()) + secs
+    return None
+
+
+def parse_user_due(text):
+    """A deadline typed by a person: '2026-12-05 03:55', '5 Dec 2026 14:00',
+    or a duration like '2d 4h'. UTC unless stated."""
+    t = (text or "").strip()
+    return parse_deadline(t, _now_epoch()) if t else None
+
+
+def _dl_load():
+    try:
+        with open(DEADLINES_FILE) as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    data.setdefault("deadlines", [])
+    data.setdefault("entries", {})
+    return data
+
+
+def _dl_save(data):
+    with open(DEADLINES_FILE, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+def entry_key(url, block):
+    return hashlib.sha1(f"{url}|{block}".encode("utf-8")).hexdigest()[:12]
+
+
+def register_entries(url, blocks, seen_iso=None):
+    """Remember new entries so a ⏰ button pressed later can find them."""
+    if not blocks:
+        return []
+    keys = []
+    with _dl_lock:
+        data = _dl_load()
+        ents = data["entries"]
+        for b in blocks:
+            k = entry_key(url, b)
+            keys.append(k)
+            ents.setdefault(k, {"url": url, "block": b, "ts": seen_iso or datetime.now().isoformat(timespec="seconds")})
+        if len(ents) > ENTRY_REGISTRY_LIMIT:
+            for k in sorted(ents, key=lambda k: ents[k].get("ts", ""))[: len(ents) - ENTRY_REGISTRY_LIMIT]:
+                ents.pop(k, None)
+        _dl_save(data)
+    return keys
+
+
+def get_entry(key):
+    with _dl_lock:
+        return _dl_load()["entries"].get(key)
+
+
+def list_deadlines(include_done=True):
+    with _dl_lock:
+        dls = _dl_load()["deadlines"]
+    dls = [d for d in dls if include_done or not d.get("done")]
+    return sorted(dls, key=lambda d: (bool(d.get("done")), d.get("due", 0)))
+
+
+def find_deadline(key):
+    for d in list_deadlines():
+        if d.get("key") == key and not d.get("done"):
+            return d
+    return None
+
+
+def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
+    """Track one entry. Returns (deadline, None) or (None, 'need_date')."""
+    cfg = load_config()
+    key = entry_key(url, block)
+    existing = find_deadline(key)
+    if existing and not due:
+        return existing, None
+    if not due:
+        due = parse_deadline(block, _epoch(seen_iso) if seen_iso else None)
+    if not due:
+        return None, "need_date"
+    left = due - _now_epoch()
+    d = {
+        "id": key + "-" + str(due), "key": key, "url": url,
+        "site": nickname_for(cfg, url), "victim": _trim(block, 300), "block": block,
+        "due": int(due), "added_by": str(added_by)[:80],
+        "added_at": datetime.now().isoformat(timespec="seconds"),
+        # A stage you're already inside when you start tracking isn't re-announced.
+        "sent": [name for name, thr in DEADLINE_STAGES[:2] if left <= thr],
+        "done": False,
+    }
+    with _dl_lock:
+        data = _dl_load()
+        data["deadlines"] = [x for x in data["deadlines"] if not (x.get("key") == key and not x.get("done"))]
+        data["deadlines"].append(d)
+        _dl_save(data)
+    register_entries(url, [block], seen_iso)
+    add_log("INFO", f"⏰ Tracking deadline for {_trim(block, 60)} on {d['site']} "
+                    f"(due {datetime.fromtimestamp(d['due'], timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}, by {added_by})")
+    return d, None
+
+
+def remove_deadline(dl_id_or_key, by="dashboard"):
+    with _dl_lock:
+        data = _dl_load()
+        gone = [d for d in data["deadlines"] if d.get("id") == dl_id_or_key or d.get("key") == dl_id_or_key]
+        data["deadlines"] = [d for d in data["deadlines"] if d not in gone]
+        _dl_save(data)
+    for d in gone:
+        add_log("INFO", f"⏰ Stopped tracking {_trim(d.get('victim'), 60)} ({by})")
+    return bool(gone)
+
+
+def _fmt_left(secs):
+    return _fmt_duration(secs) if secs > 0 else "now"
+
+
+def send_deadline_reminder(cfg, d, stage):
+    due, left = d["due"], d["due"] - _now_epoch()
+    victim = d.get("victim") or ""
+    site = d.get("site") or nickname_for(cfg, d.get("url", ""))
+    if stage == "passed":
+        title = f"⌛ Deadline passed: {victim}"
+        desc = (f"Publication deadline on **{_md(site)}** was <t:{due}:F> (<t:{due}:R>).\n"
+                f"Check the site for a data dump.")
+        color = DC_RED
+    else:
+        title = f"⏰ {'24 hours' if stage == '24h' else '1 hour'} left: {victim}"
+        desc = f"Publication on **{_md(site)}** <t:{due}:R>, at <t:{due}:F>."
+        color = DC_AMBER if stage == "24h" else DC_RED
+    sent_any = False
+    if _dc_enabled(cfg):
+        mention, allowed = _dc_mention(cfg) if stage != "24h" else ("", {"parse": []})
+        embed = {"title": _trim(title, 256), "description": desc, "color": color,
+                 "fields": [{"name": "Entry", "value": _trim(_md(d.get("block") or victim), 1000)},
+                            {"name": "URL", "value": _trim(d.get("url", ""), 1000)}],
+                 "timestamp": _utc_iso(), "footer": {"text": f"Tracked by {d.get('added_by', '?')} · webmon v{read_version()}"}}
+        payload = {"content": (f"{mention} " if mention else "") + f"⏰ **{_md(_trim(victim, 80))}**",
+                   "embeds": [embed], "allowed_mentions": allowed}
+        comps = _components([
+            _btn("🔍", "Check site now", f"c:{url_to_filename(d.get('url', ''))[:12]}"),
+            _btn("🗑️", "Stop tracking", f"u:{d['key']}"),
+        ]) if stage != "passed" else _components([
+            _btn("🔍", "Check site now", f"c:{url_to_filename(d.get('url', ''))[:12]}")])
+        msg, err = dc_send(cfg, "deadline", payload, None, "deadlines", "⏰ Deadlines", components=comps)
+        sent_any = msg is not None
+        add_log("INFO" if sent_any else "ERROR", f"Deadline reminder ({stage}) for {_trim(victim, 50)}: {err or 'sent'}")
+    if cfg.get("telegram_enabled"):
+        tmsg = (f"⏰ <b>{_tg_escape(title)}</b>\nSite: {_tg_escape(site)}\n"
+                f"Deadline: {datetime.fromtimestamp(due, timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}\n"
+                f"URL: {_tg_escape(d.get('url', ''))}")
+        ok, _ = send_telegram(cfg, tmsg)
+        sent_any = sent_any or ok
+    return sent_any
+
+
+def check_deadlines(cfg=None):
+    cfg = cfg or load_config()
+    now = _now_epoch()
+    due_now = []
+    with _dl_lock:
+        data = _dl_load()
+        for d in data["deadlines"]:
+            if d.get("done"):
+                continue
+            left = d["due"] - now
+            stage = next((name for name, thr in reversed(DEADLINE_STAGES) if left <= thr), None)
+            if stage and stage not in d.get("sent", []):
+                due_now.append((d, stage))
+                order = [n for n, _ in DEADLINE_STAGES]
+                d["sent"] = sorted(set(d.get("sent", [])) | set(order[: order.index(stage) + 1]), key=order.index)
+                if stage == "passed":
+                    d["done"], d["done_at"] = True, now
+        # Tidy: passed deadlines drop off a week later.
+        data["deadlines"] = [d for d in data["deadlines"]
+                             if not (d.get("done") and now - int(d.get("done_at", now)) > 7 * 86400)]
+        _dl_save(data)
+    for d, stage in due_now:
+        _safe(send_deadline_reminder, cfg, d, stage)
+
+
+def _deadline_loop():
+    """Background jobs that run whether or not monitoring is started:
+    deadline reminders (every 30 s) and the ransomware.live keyword watch
+    (throttled to every 30 min inside rl_watch_keywords)."""
+    while True:
+        _safe(check_deadlines)
+        _safe(rl_watch_keywords)
+        time.sleep(30)
+
+
+def start_deadline_loop():
+    threading.Thread(target=_deadline_loop, daemon=True, name="deadlines").start()
+
+
+# ── Bot posting (REST, so it works from any thread) ──
+
+def _btn(emoji, label, cid, style=2, disabled=False):
+    b = {"type": 2, "style": style, "label": _trim(label, 80), "custom_id": f"wm:{cid}"[:100]}
+    if emoji:
+        b["emoji"] = {"name": emoji}
+    if disabled:
+        b["disabled"] = True
+    return b
+
+
+def _components(buttons):
+    """Pack buttons into action rows (5 per row, 5 rows max)."""
+    buttons = buttons[:25]
+    return [{"type": 1, "components": buttons[i:i + 5]} for i in range(0, len(buttons), 5)]
+
+
+def _bot_can_post(cfg):
+    return bool(cfg.get("discord_bot_enabled") and cfg.get("discord_bot_alerts", True)
+                and (cfg.get("discord_bot_token") or "").strip() and _bot.get("status") == "online")
+
+
+def _hook_channel(hook):
+    """The channel a webhook posts into (cached). Webhook URLs answer GET without auth."""
+    hid = url_to_filename(hook)
+    with _dc_lock:
+        rt = _dc_load_rt()
+        ch = (rt.get("hook_channels") or {}).get(hid)
+    if ch:
+        return ch, None
+    info, err = _dc_request("GET", hook)
+    if info is None or not info.get("channel_id"):
+        return None, err or "webhook has no channel"
+    with _dc_lock:
+        rt = _dc_load_rt()
+        rt.setdefault("hook_channels", {})[hid] = info["channel_id"]
+        _dc_save_rt(rt)
+    return info["channel_id"], None
+
+
+def _bot_send(cfg, hook, payload, files, thread_key, thread_name, components, forum):
+    token = (cfg.get("discord_bot_token") or "").strip()
+    headers = {"Authorization": f"Bot {token}"}
+    ch, err = _hook_channel(hook)
+    if not ch:
+        return None, err
+    body = {k: v for k, v in payload.items() if k not in ("username", "avatar_url", "thread_name")}
+    body["components"] = components
+    if not forum:
+        return _dc_request("POST", f"{DISCORD_API}/channels/{ch}/messages", body, files, None, headers)
+    key = thread_key or "general"
+    tid = ((_dc_load_rt().get("threads")) or {}).get(key)
+    if tid:
+        msg, err = _dc_request("POST", f"{DISCORD_API}/channels/{tid}/messages", body, files, None, headers)
+        if msg is not None or not any(c in (err or "") for c in _THREAD_GONE_CODES):
+            return msg, err
+    thread, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch}/threads",
+                              {"name": _trim(thread_name or key, 100), "message": body}, files, None, headers)
+    if thread is None:
+        return None, err
+    rt = _dc_load_rt()
+    rt.setdefault("threads", {})[key] = thread["id"]
+    _dc_save_rt(rt)
+    first = thread.get("message") or {}
+    return {"id": first.get("id", thread["id"]), "channel_id": thread["id"]}, None
+
+
+# ─────────────────────────────────────────────
+# 1.7: RANSOMWARE.LIVE (PRO API)
+# ─────────────────────────────────────────────
+# Free key from my.ransomware.live, sent as X-API-KEY. Used for:
+#   - /search and /group in Discord (every group ransomware.live tracks)
+#   - "also claimed by" lines on new-entry cards (lookups by the entry's domain)
+#   - keyword watch across ALL groups: /victims/recent is polled every 30 min
+# Calls are cached and kept low (the free tier has a daily quota).
+# ransomware.live's terms: commercial use needs the owner's permission.
+
+RLIVE_API = "https://api-pro.ransomware.live"
+RLIVE_STATE_FILE = os.path.expanduser(_env(
+    "WEBMON_RLIVE_STATE", os.path.splitext(STATE_FILE)[0] + "_rlive.json"))
+RLIVE_POLL_SECONDS = 1800
+_rl_cache = {}
+_rl_lock = threading.RLock()
+_DOMAIN_RE = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,24}))\b", re.I)
+_NOT_DOMAINS = (".onion", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".zip", ".rar", ".7z", ".txt", ".html", ".php")
+
+
+def rl_enabled(cfg):
+    return bool(cfg.get("rlive_enabled") and (cfg.get("rlive_api_key") or "").strip())
+
+
+def rl_get(cfg, path, params=None, ttl=600):
+    """GET from the PRO API with a small cache. Returns (json, None) or (None, error)."""
+    key = (cfg.get("rlive_api_key") or "").strip()
+    if not key:
+        return None, "No ransomware.live API key set"
+    ck = path + "?" + json.dumps(params or {}, sort_keys=True)
+    with _rl_lock:
+        hit = _rl_cache.get(ck)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1], None
+    try:
+        r = requests.get(RLIVE_API + path, params=params, timeout=20,
+                         headers={"X-API-KEY": key, "Accept": "application/json",
+                                  "User-Agent": f"DKrypt-webmon/{read_version()}"})
+    except Exception as e:
+        return None, f"ransomware.live unreachable: {e}"
+    if r.status_code in (401, 403):
+        return None, "ransomware.live rejected the API key (check it at my.ransomware.live)"
+    if r.status_code == 429:
+        return None, "ransomware.live rate limit reached, try again later"
+    if r.status_code == 404:
+        return [], None
+    if r.status_code >= 400:
+        return None, f"ransomware.live HTTP {r.status_code}"
+    try:
+        data = r.json()
+    except Exception:
+        return None, "ransomware.live sent something that isn't JSON"
+    with _rl_lock:
+        _rl_cache[ck] = (time.time(), data)
+        if len(_rl_cache) > 500:
+            for k in sorted(_rl_cache, key=lambda k: _rl_cache[k][0])[:100]:
+                _rl_cache.pop(k, None)
+    return data, None
+
+
+def _rl_list(data):
+    """Victim lists come back bare or wrapped ({"victims": [...]} etc.)."""
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for k in ("victims", "results", "data", "items"):
+            if isinstance(data.get(k), list):
+                return data[k]
+        for v in data.values():
+            if isinstance(v, list) and v and isinstance(v[0], dict):
+                return v
+    return []
+
+
+def rl_search(cfg, q, limit=10):
+    data, err = rl_get(cfg, "/victims/search", {"q": q})
+    if data is None:
+        return None, err
+    return _rl_list(data)[:limit], None
+
+
+def rl_group(cfg, name):
+    data, err = rl_get(cfg, f"/groups/{requests.utils.quote(name.strip().lower(), safe='')}", ttl=3600)
+    if data is None:
+        return None, err
+    if isinstance(data, dict) and isinstance(data.get("group"), dict):
+        data = data["group"]
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    return data or None, (None if data else "Group not found")
+
+
+def rl_validate(cfg):
+    data, err = rl_get(cfg, "/validate", ttl=0)
+    if data is None:
+        return False, err
+    who = ""
+    if isinstance(data, dict):
+        who = data.get("client") or data.get("client_id") or data.get("name") or ""
+    return True, f"Key works{(' (' + str(who) + ')') if who else ''}"
+
+
+def _v(v, *keys, default=""):
+    for k in keys:
+        if isinstance(v, dict) and v.get(k):
+            return v[k]
+    return default
+
+
+def rl_victim_line(v, with_link=True):
+    name = _md(_trim(_v(v, "victim", "post_title"), 70))
+    group = _md(_v(v, "group", "group_name"))
+    when = str(_v(v, "discovered", "attackdate", "published"))[:10]
+    bits = [b for b in (_v(v, "country"), _md(_v(v, "activity"))) if b]
+    link = _v(v, "permalink")
+    head = f"[{name}]({link})" if (with_link and link) else f"**{name}**"
+    return f"{head} · **{group}** · {when}" + (f" · {' · '.join(bits)}" if bits else "")
+
+
+def _domain_in(text):
+    for m in _DOMAIN_RE.finditer(text or ""):
+        d = m.group(1).lower().strip(".")
+        if not d.endswith(_NOT_DOMAINS) and "." in d and not d.replace(".", "").isdigit():
+            return d
+    return None
+
+
+def rl_enrich_blocks(cfg, blocks, max_lookups=9):
+    """For new entries with a domain, look them up on ransomware.live.
+    Returns {block: [victim, ...]} for the ones found."""
+    if not rl_enabled(cfg) or not cfg.get("rlive_enrich", True):
+        return {}
+    out = {}
+    for b in list(blocks)[:max_lookups]:
+        dom = _domain_in(b)
+        if not dom:
+            continue
+        found, err = rl_search(cfg, dom, limit=5)
+        if found:
+            out[b] = found
+        elif err:
+            add_log("WARN", f"ransomware.live lookup failed: {err}")
+            break
+    return out
+
+
+def _rl_load():
+    try:
+        with open(RLIVE_STATE_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _rl_save(st):
+    with open(RLIVE_STATE_FILE, "w") as f:
+        json.dump(st, f, indent=2)
+
+
+def rl_watch_keywords(cfg=None, force=False):
+    """Keyword watch across every group ransomware.live tracks (not just your
+    sites). Each victim alerts once per keyword."""
+    cfg = cfg or load_config()
+    if not rl_enabled(cfg) or not cfg.get("rlive_keyword_watch", True) or not cfg.get("keyword_alerts_enabled"):
+        return 0
+    st = _rl_load()
+    if not force and time.time() - float(st.get("last_poll", 0)) < RLIVE_POLL_SECONDS:
+        return 0
+    data, err = rl_get(cfg, "/victims/recent", ttl=60)
+    st["last_poll"] = time.time()
+    if data is None:
+        _rl_save(st)
+        add_log("WARN", f"ransomware.live keyword watch: {err}")
+        return 0
+    seen = set(st.get("alerted", []))
+    kws = [k for k in cfg.get("keywords", []) if (k or "").strip()]
+    fired = 0
+    for v in _rl_list(data):
+        text = f"{_v(v, 'victim', 'post_title')} {_v(v, 'website')} {_v(v, 'description')}"
+        for kw in kws:
+            tag = f"{_v(v, 'id') or text[:80]}|{kw.lower()}"
+            if tag in seen or kw.strip().lower() not in text.lower():
+                continue
+            seen.add(tag)
+            fired += 1
+            _safe(rl_notify_keyword, cfg, kw, v)
+    st["alerted"] = list(seen)[-5000:]
+    _rl_save(st)
+    return fired
+
+
+def rl_notify_keyword(cfg, kw, v):
+    name = _v(v, "victim", "post_title")
+    group = _v(v, "group", "group_name")
+    link = _v(v, "permalink")
+    add_log("ALERT", f"🚨 KEYWORD MATCH on ransomware.live: {kw} ({name}, {group})")
+    if _dc_enabled(cfg):
+        mention, allowed = _dc_mention(cfg)
+        embed = {
+            "title": _trim(f"🚨 KEYWORD MATCH (ransomware.live): {kw}", 256),
+            "description": _trim(f"Claimed by **{_md(group)}**, a group webmon may not be watching directly.\n\n"
+                                 + rl_victim_line(v), 4000),
+            "color": DC_RED, "timestamp": _utc_iso(), "footer": _footer(),
+            "fields": [{"name": "Website", "value": _trim(_v(v, "website", default="-"), 1000), "inline": True},
+                       {"name": "Discovered", "value": str(_v(v, "discovered", default="-"))[:19], "inline": True}],
+        }
+        if link:
+            embed["url"] = link
+        shot = _v(v, "screenshot")
+        if str(shot).startswith("http"):
+            embed["image"] = {"url": shot}
+        payload = {"content": f"{mention} 🚨 Keyword **{_md(kw)}** claimed by **{_md(group)}** (ransomware.live)".strip(),
+                   "embeds": [embed], "allowed_mentions": allowed}
+        msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
+        add_log("INFO" if msg is not None else "ERROR", f"ransomware.live keyword alert to Discord: {err or 'sent'}")
+    if cfg.get("telegram_enabled") and (cfg.get("keyword_chat_id") or "").strip():
+        send_telegram(cfg, "\n".join([
+            f"🚨🚨 <b>KEYWORD MATCH (ransomware.live): {_tg_escape(kw)}</b>", "",
+            f"Victim: <b>{_tg_escape(name)}</b>", f"Group: {_tg_escape(group)}",
+            f"Website: {_tg_escape(_v(v, 'website', default='-'))}", f"Link: {_tg_escape(link or '-')}"]),
+            chat_id=cfg["keyword_chat_id"].strip())
+    if cfg.get("ha_webhook_enabled"):
+        _safe(notify_ha_webhook, cfg, link or "", [(kw, f"{name} ({group})")], reason="keyword")
 
 
 # ─────────────────────────────────────────────
@@ -2767,6 +3370,7 @@ def set_priority(url, flag=None):
 # Runs in its own thread with its own asyncio loop, next to Flask and the
 # monitor. Webhook alerts work without it; the bot adds two-way control:
 #   /status  /check [site]  /pause site  /resume site  /priority site  /screenshot site
+#   /track entry  /untrack  /deadlines   (1.7) plus buttons on bot-sent alerts
 #   /changes site  /digest  /monitor start|stop  /keyword add|remove|list
 
 _bot = {"thread": None, "loop": None, "client": None, "status": "stopped", "detail": ""}
@@ -2788,9 +3392,11 @@ def bot_invite_url(token):
         first += "=" * (-len(first) % 4)
         cid = base64.urlsafe_b64decode(first).decode()
         if cid.isdigit():
-            # View Channel + Send Messages + Embed Links + Attach Files = 52224
+            # 1.7: View Channel, Send Messages, Embed Links, Attach Files, Read Message
+            # History, Create Public Threads, Send Messages in Threads (forum posts)
+            perms = 1024 | 2048 | 16384 | 32768 | 65536 | (1 << 35) | (1 << 38)
             return (f"https://discord.com/oauth2/authorize?client_id={cid}"
-                    f"&scope=bot+applications.commands&permissions=52224")
+                    f"&scope=bot+applications.commands&permissions={perms}")
     except Exception:
         pass
     return ""
@@ -3116,6 +3722,214 @@ def _build_bot():
         except Exception:
             pass
 
+    # ── 1.7: alert buttons + deadline commands ──
+    def _url_by_hash(h):
+        for u in load_config().get("urls", []):
+            if url_to_filename(u)[:12] == h:
+                return u
+        return None
+
+    def _due_text(d):
+        return f"<t:{d['due']}:F> (<t:{d['due']}:R>)"
+
+    def _tracking_msg(user, d):
+        return (f"⏰ {user.mention} is tracking **{_md(_trim(d['victim'], 80))}** on **{_md(d['site'])}**: "
+                f"deadline {_due_text(d)}. Reminders at 24h, 1h and when it passes.")
+
+    class DueModal(discord.ui.Modal, title="Publication deadline"):
+        when = discord.ui.TextInput(label="Deadline (UTC)", placeholder="2026-12-05 03:55   or   2d 4h",
+                                    max_length=40)
+
+        def __init__(self, ekey):
+            super().__init__()
+            self.ekey = ekey
+
+        async def on_submit(self, inter2: discord.Interaction):
+            ent = get_entry(self.ekey)
+            due = parse_user_due(str(self.when.value))
+            if not ent or not due:
+                return await inter2.response.send_message(
+                    "Couldn't read that. Try `2026-12-05 03:55` (UTC) or `2d 4h`.", ephemeral=True)
+            d, _ = add_deadline(ent["url"], ent["block"], due, added_by=str(inter2.user), seen_iso=ent.get("ts"))
+            await inter2.response.send_message(_tracking_msg(inter2.user, d))
+
+    @client.event
+    async def on_interaction(inter: discord.Interaction):
+        if inter.type != discord.InteractionType.component:
+            return
+        cid = (inter.data or {}).get("custom_id", "") or ""
+        if not cid.startswith("wm:"):
+            return
+        if not allowed(inter):
+            return await deny(inter)
+        act, _, arg = cid[3:].partition(":")
+        try:
+            if act == "t":
+                ent = get_entry(arg)
+                if not ent:
+                    return await inter.response.send_message("webmon no longer has this entry.", ephemeral=True)
+                d = find_deadline(arg)
+                if d:
+                    return await inter.response.send_message(f"Already tracking: deadline {_due_text(d)}", ephemeral=True)
+                d, need = add_deadline(ent["url"], ent["block"], None, added_by=str(inter.user), seen_iso=ent.get("ts"))
+                if need:
+                    return await inter.response.send_modal(DueModal(arg))
+                await inter.response.send_message(_tracking_msg(inter.user, d))
+            elif act == "r":
+                view = discord.ui.View.from_message(inter.message)
+                for item in view.children:
+                    if (getattr(item, "custom_id", None) or "").startswith("wm:r"):
+                        item.disabled = True
+                        item.label = "Reviewed"
+                content = ((inter.message.content or "")
+                           + f"\n✅ Reviewed by **{_md(inter.user.display_name)}** <t:{_now_epoch()}:R>")
+                await inter.response.edit_message(content=content[:2000], view=view)
+                add_log("INFO", f"Alert marked reviewed in Discord by {inter.user}")
+            elif act == "p":
+                url = _url_by_hash(arg)
+                if not url:
+                    return await inter.response.send_message("That site isn't in webmon any more.", ephemeral=True)
+                set_paused(url, True)
+                await inter.response.send_message(f"⏸️ {inter.user.mention} paused **{_md(nickname_for(load_config(), url))}**")
+                _in_background(dc_update_status_board, load_config(), load_state())
+            elif act == "c":
+                url = _url_by_hash(arg)
+                if not url:
+                    return await inter.response.send_message("That site isn't in webmon any more.", ephemeral=True)
+                start_manual_check([url], source=f"Discord button by {inter.user}")
+                await inter.response.send_message(f"⟳ Checking **{_md(nickname_for(load_config(), url))}** now.", ephemeral=True)
+            elif act == "u":
+                remove_deadline(arg, by=str(inter.user))
+                await inter.response.send_message(f"🗑️ {inter.user.mention} stopped tracking this deadline.")
+        except Exception as e:
+            add_log("ERROR", f"Discord button '{act}' failed: {e}")
+            try:
+                if not inter.response.is_done():
+                    await inter.response.send_message(f"⚠️ {e}", ephemeral=True)
+            except Exception:
+                pass
+
+    async def entry_ac(inter, current):
+        cur = (current or "").lower()
+        with _dl_lock:
+            ents = _dl_load()["entries"]
+        cfg = load_config()
+        rows = sorted(ents.items(), key=lambda kv: kv[1].get("ts", ""), reverse=True)
+        out = []
+        for k, e in rows:
+            label = f"{nickname_for(cfg, e['url'])}: {e['block']}"
+            if not cur or cur in label.lower():
+                out.append(app_commands.Choice(name=_trim(label, 100), value=k))
+            if len(out) >= 25:
+                break
+        return out
+
+    async def deadline_ac(inter, current):
+        cur = (current or "").lower()
+        return [app_commands.Choice(name=_trim(f"{d['site']}: {d['victim']}", 100), value=d["key"])
+                for d in list_deadlines(include_done=False)
+                if not cur or cur in (d["site"] + " " + d["victim"]).lower()][:25]
+
+    @tree.command(name="track", description="Track a victim's publication deadline (reminders at 24h, 1h, passed)")
+    @app_commands.describe(entry="A recent new entry (start typing the victim)",
+                           deadline="Only if webmon can't read it: 2026-12-05 03:55 (UTC) or 2d 4h")
+    @app_commands.autocomplete(entry=entry_ac)
+    async def track_cmd(inter: discord.Interaction, entry: str, deadline: Optional[str] = None):
+        if not allowed(inter):
+            return await deny(inter)
+        ent = get_entry(entry)
+        if not ent:
+            return await inter.response.send_message("Pick an entry from the list.", ephemeral=True)
+        due = parse_user_due(deadline) if deadline else None
+        if deadline and not due:
+            return await inter.response.send_message("Couldn't read that deadline.", ephemeral=True)
+        d, need = add_deadline(ent["url"], ent["block"], due, added_by=str(inter.user), seen_iso=ent.get("ts"))
+        if need:
+            return await inter.response.send_modal(DueModal(entry))
+        await inter.response.send_message(_tracking_msg(inter.user, d))
+
+    @tree.command(name="untrack", description="Stop tracking a deadline")
+    @app_commands.autocomplete(deadline=deadline_ac)
+    async def untrack_cmd(inter: discord.Interaction, deadline: str):
+        if not allowed(inter):
+            return await deny(inter)
+        remove_deadline(deadline, by=str(inter.user))
+        await inter.response.send_message("🗑️ Stopped tracking that deadline.")
+
+    @tree.command(name="deadlines", description="Tracked publication deadlines")
+    async def deadlines_cmd(inter: discord.Interaction):
+        if not allowed(inter):
+            return await deny(inter)
+        dls = list_deadlines(include_done=False)
+        lines = [f"⏰ <t:{d['due']}:R> · **{_md(_trim(d['victim'], 70))}** · {_md(d['site'])}" for d in dls]
+        e = {"title": "⏰ Tracked deadlines", "color": DC_AMBER if dls else DC_GREY,
+             "description": _trim("\n".join(lines) or "Nothing tracked. Press ⏰ on a new entry, or use /track.", 4000),
+             "footer": _footer()}
+        await inter.response.send_message(embed=emb(e))
+
+    # ── 1.7: ransomware.live + history search ──
+    @tree.command(name="search", description="Search webmon history and ransomware.live for a victim name or domain")
+    @app_commands.describe(query="Company name or domain")
+    async def search_cmd(inter: discord.Interaction, query: str):
+        if not allowed(inter):
+            return await deny(inter)
+        await inter.response.defer(thinking=True)
+        cfg, state = load_config(), load_state()
+        q = query.strip().lower()
+        local = []
+        for u, s_ in state.items():
+            for h in (s_ or {}).get("history") or []:
+                for b in h.get("added") or []:
+                    if q in b.lower():
+                        local.append(f"🆕 **{_md(_trim(b, 90))}** · {_md(nickname_for(cfg, u))} · {str(h.get('ts', ''))[:10]}")
+                for b in h.get("removed") or []:
+                    if q in b.lower():
+                        local.append(f"🗑️ ~~{_md(_trim(b, 90))}~~ · {_md(nickname_for(cfg, u))} · removed {str(h.get('ts', ''))[:10]}")
+        desc = ["**In webmon**"] + (local[:10] or ["Nothing in your sites' history."])
+        if rl_enabled(cfg):
+            found, err = await asyncio.to_thread(rl_search, cfg, query.strip(), 10)
+            desc += ["", "**On ransomware.live**"]
+            desc += ([rl_victim_line(v) for v in found] if found else [err or "No claims found."])
+        e = {"title": _trim(f"🔎 {query}", 256), "description": _trim("\n".join(desc), 4000),
+             "color": DC_RED if local else DC_BLUE, "footer": _footer()}
+        await inter.followup.send(embed=emb(e))
+
+    @tree.command(name="group", description="A ransomware group's profile from ransomware.live")
+    @app_commands.describe(name="Group name, e.g. akira, qilin, lockbit3")
+    async def group_cmd(inter: discord.Interaction, name: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        if not rl_enabled(cfg):
+            return await inter.response.send_message("Set up ransomware.live under ⚙ in webmon first.", ephemeral=True)
+        await inter.response.defer(thinking=True)
+        g, err = await asyncio.to_thread(rl_group, cfg, name)
+        if not g:
+            return await inter.followup.send(f"⚠️ {err or 'Not found'}")
+        recent, _ = await asyncio.to_thread(lambda: rl_get(cfg, "/victims/", {"group": name.strip().lower()}))
+        recent = sorted(_rl_list(recent), key=lambda v: str(_v(v, "discovered")), reverse=True)[:5]
+        locs = g.get("locations") or []
+        sites = []
+        for l in locs[:8]:
+            if isinstance(l, dict):
+                fq = l.get("fqdn") or l.get("slug") or ""
+                up = l.get("available")
+                sites.append(f"{'🟢' if up else '🔴' if up is False else '⚪'} `{_trim(fq, 70)}`")
+        fields = [
+            {"name": "Victims", "value": str(g.get("victims") if not isinstance(g.get("victims"), list) else len(g["victims"])) or "-", "inline": True},
+            {"name": "First seen", "value": str(g.get("firstseen") or "-")[:10], "inline": True},
+            {"name": "Last seen", "value": str(g.get("lastseen") or "-")[:10], "inline": True},
+        ]
+        if sites:
+            fields.append({"name": "Leak sites", "value": _trim("\n".join(sites), 1024)})
+        if recent:
+            fields.append({"name": "Latest victims", "value": _trim("\n".join(rl_victim_line(v) for v in recent), 1024)})
+        e = {"title": _trim(f"🏴 {g.get('name') or g.get('group') or name}", 256),
+             "description": _trim(_md(re.sub(r"<[^>]+>", "", str(g.get("description") or ""))), 1500),
+             "url": f"https://www.ransomware.live/group/{requests.utils.quote(name.strip().lower())}",
+             "color": DC_PURPLE, "fields": fields, "footer": {"text": "Source: ransomware.live"}}
+        await inter.followup.send(embed=emb(e))
+
     async def setup_hook():
         gid = (load_config().get("discord_bot_guild_id") or "").strip()
         if gid.isdigit():
@@ -3385,6 +4199,23 @@ body::after {
     display: none; align-items: center; justify-content: center; padding: 30px;
 }
 .modal-overlay.open { display: flex; }
+/* 1.7: deadlines */
+.dl-item { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--border); }
+.dl-item:last-child { border-bottom: none; }
+.dl-left { font-size: 15px; font-weight: 700; color: var(--yellow); min-width: 128px; font-variant-numeric: tabular-nums; }
+.dl-item.soon .dl-left { color: var(--red); }
+.dl-item.done { opacity: .5; }
+.dl-item.done .dl-left { color: var(--text-dim); }
+.dl-info { flex: 1; min-width: 0; }
+.dl-victim { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-meta { font-size: 10px; color: var(--text-dim); letter-spacing: 1px; margin-top: 3px; }
+.dl-empty { font-size: 11px; color: var(--text-dim); padding: 12px 0; letter-spacing: .5px; }
+.diff-line.diff-add { display: flex; gap: 8px; align-items: flex-start; }
+.diff-line .dl-txt { flex: 1; }
+.track-btn { background: none; border: 1px solid #ffaa0066; color: var(--yellow); border-radius: 3px; cursor: pointer;
+    font-size: 12px; padding: 1px 6px; line-height: 1.5; flex-shrink: 0; opacity: .55; }
+.track-btn:hover { opacity: 1; background: var(--yellow-dim); }
+.track-btn.on { opacity: 1; background: var(--yellow); color: var(--bg); border-color: var(--yellow); }
 /* 1.6.1: settings popup */
 .btn-gear { font-size: 16px; padding: 7px 13px; letter-spacing: 0; }
 .settings-modal { height: 88vh; }
@@ -3503,6 +4334,8 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
     .url-actions { width: 100%; justify-content: flex-end; }
     .url-actions .btn { height: 40px; width: 40px; }
     .uptime { width: 100%; }
+    .dl-item { flex-wrap: wrap; }
+    .dl-left { min-width: 0; width: 100%; }
     .btn-check .btn-lbl { display: none; }
     .controls .btn { padding: 8px 12px; }
     .btn-gear { font-size: 13px; padding: 8px 12px; }
@@ -3575,6 +4408,17 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
         </div>
 
         <!-- URLs Card -->
+        <!-- Deadlines (1.7) -->
+        <div class="card grid-full" id="deadlinesCard">
+            <div class="card-header">
+                <span class="card-title">› ⏰ Deadlines</span>
+                <span class="card-title" id="dlCount" style="color:var(--yellow);"></span>
+            </div>
+            <div class="card-body" style="padding:6px 18px;">
+                <ul class="url-list" id="dlList"></ul>
+            </div>
+        </div>
+
         <div class="card grid-full">
             <div class="card-header">
                 <span class="card-title">› Monitored Sites <span style="color:var(--text-dim);font-size:10px;letter-spacing:1px;text-transform:none;">drag ⋮⋮ to reorder</span></span>
@@ -3625,6 +4469,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
             <button class="set-tab" data-pane="ha" onclick="showPane('ha')"><span class="set-dot" data-flag="ha_webhook_enabled"></span>Home Assistant</button>
             <button class="set-tab" data-pane="discord" onclick="showPane('discord')"><span class="set-dot" data-flag="discord_enabled"></span>Discord</button>
             <button class="set-tab" data-pane="bot" onclick="showPane('bot')"><span class="set-dot" data-flag="discord_bot_enabled"></span>Discord Bot</button>
+            <button class="set-tab" data-pane="rlive" onclick="showPane('rlive')"><span class="set-dot" data-flag="rlive_enabled"></span>ransomware.live</button>
         </div>
         <div class="modal-body set-body">
             <div class="set-pane" data-pane="general">
@@ -3762,6 +4607,10 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                         <input type="password" class="form-input hook" data-cfg="discord_ops_webhook_url" placeholder="optional, falls back to main">
                     </div>
                     <div class="form-group">
+                        <label class="form-label">Deadline reminders webhook</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_deadline_webhook_url" placeholder="optional, falls back to keyword, then main">
+                    </div>
+                    <div class="form-group">
                         <label class="form-label">Status board webhook</label>
                         <input type="password" class="form-input hook" data-cfg="discord_status_webhook_url" placeholder="optional, falls back to ops, then main">
                     </div>
@@ -3829,7 +4678,12 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 </label>
             </div>
             <div class="card-body">
-                <div class="callout">Optional. Lets you run <code>/status</code> <code>/check</code> <code>/pause</code> <code>/resume</code> <code>/priority</code> <code>/screenshot</code> <code>/changes</code> <code>/digest</code> <code>/monitor</code> <code>/keyword</code> from Discord. Needs <code>pip install discord.py</code>. <span id="botDetail"></span></div>
+                <label class="toggle" style="margin-bottom:14px;">
+                    <input type="checkbox" data-cfg="discord_bot_alerts">
+                    <div><div class="toggle-title">🔘 Bot posts alerts, with buttons</div>
+                    <div class="toggle-hint">While the bot is online it sends change and keyword alerts itself, with ⏰ Track deadline, ✅ Reviewed and ⏸ Pause site buttons. Webhooks take over if it's offline. After updating, click Invite bot again so it can post in forum threads.</div></div>
+                </label>
+                <div class="callout">Optional. Lets you run <code>/status</code> <code>/check</code> <code>/pause</code> <code>/resume</code> <code>/priority</code> <code>/track</code> <code>/deadlines</code> <code>/search</code> <code>/group</code> <code>/screenshot</code> <code>/changes</code> <code>/digest</code> <code>/monitor</code> <code>/keyword</code> from Discord. Needs <code>pip install discord.py</code>. <span id="botDetail"></span></div>
                 <div class="two-col">
                     <div class="form-group">
                         <label class="form-label">Bot token</label>
@@ -3849,6 +4703,34 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                         <button class="btn btn-green btn-sm" onclick="dcAction('/api/discord/bot/restart', 'Bot restarting').then(()=>setTimeout(loadBot,3000))">⟳ (Re)start bot</button>
                     </div>
                 </div>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="rlive">
+        <div class="card discord-card">
+            <div class="card-header">
+                <span class="card-title" style="color:#aab2ff;">› 🌐 ransomware.live</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-cfg="rlive_enabled">
+                    <span class="card-title" style="color:var(--green);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <div class="callout">Uses the free PRO API. Get a key at <code>my.ransomware.live</code>. ransomware.live tracks claims from every group, so webmon can search all of them, not just the sites you monitor. Their terms ask that commercial use is cleared with them first.</div>
+                <div class="form-group">
+                    <label class="form-label">API key</label>
+                    <input type="password" class="form-input" data-cfg="rlive_api_key" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+                </div>
+                <div class="toggles" style="margin-bottom:14px;">
+                    <label class="toggle"><input type="checkbox" data-cfg="rlive_enrich">
+                        <div><div class="toggle-title">🌐 Victim lookups on alerts</div><div class="toggle-hint">New-entry cards in Discord show what ransomware.live knows: other groups claiming the same victim, sector and country. Needs a domain in the entry.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="rlive_keyword_watch">
+                        <div><div class="toggle-title">🚨 Keyword watch across all groups</div><div class="toggle-hint">Every 30 min, your Keyword Watch list is checked against ransomware.live's newest claims, so you hear about a client even on a site you don't monitor. Uses the keyword channels and Home Assistant.</div></div></label>
+                </div>
+                <div class="btn-wrap">
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/rlive/test', 'Key works')">✅ Test key</button>
+                </div>
+                <div class="form-hint" style="margin-top:12px;">In Discord: <code>/search acme</code> looks through your sites' history and ransomware.live. <code>/group akira</code> shows a group's profile, leak sites and latest victims.</div>
             </div>
         </div>
             </div>
@@ -4400,14 +5282,20 @@ function renderPausedGallery(urls) {
 }
 
 // ─── Modal / detail ───
-function renderDiff(diff) {
+function renderDiff(diff, url) {
     if (!diff || (!(diff.added||[]).length && !(diff.removed||[]).length)) {
         return '<div class="diff-title">No change details recorded</div>';
     }
     let html = '';
     if ((diff.added||[]).length) {
         html += '<div class="diff-block"><div class="diff-title">New content</div>';
-        html += diff.added.map(b => `<div class="diff-line diff-add">+ ${escHtml(b)}</div>`).join('');
+        html += diff.added.map(b => {
+            if (!url) return `<div class="diff-line diff-add">+ ${escHtml(b)}</div>`;
+            const id = TRACK_BLOCKS.push({ url, block: b, seen: diff.ts || '' }) - 1;
+            const on = isTracked(url, b);
+            return `<div class="diff-line diff-add"><span class="dl-txt">+ ${escHtml(b)}</span>
+                <button class="track-btn ${on ? 'on' : ''}" onclick="trackEntry(${id}, this)" title="${on ? 'Tracking this deadline (click to stop)' : 'Track this publication deadline'}">⏰</button></div>`;
+        }).join('');
         html += '</div>';
     }
     if ((diff.removed||[]).length) {
@@ -4444,20 +5332,86 @@ async function openSite(encUrl) {
     }
     html += '<div style="font-size:11px;color:var(--text-dim);letter-spacing:1px;margin-bottom:14px;word-break:break-all;">' + escHtml(url) + '</div>';
     html += '<div class="diff-title" style="color:var(--green);">Latest change</div>';
-    html += renderDiff(data.last_diff);
+    TRACK_BLOCKS = [];
+    html += renderDiff({ ...(data.last_diff || {}), ts: data.last_changed }, url);
 
     const hist = data.history || [];
     if (hist.length > 1) {
         html += '<div class="diff-title" style="margin-top:24px;color:var(--purple);">Change history</div>';
         hist.slice(1).forEach(h => {
             html += '<div class="hist-entry"><div class="hist-ts">' + new Date(h.ts).toLocaleString() + '</div>';
-            html += renderDiff(h) + '</div>';
+            html += renderDiff(h, url) + '</div>';
         });
     }
     body.innerHTML = html;
 }
 
 function closeModal() { document.getElementById('modal').classList.remove('open'); }
+
+// ─── Deadlines (1.7) ───
+let DEADLINES = [];
+let TRACK_BLOCKS = [];
+function isTracked(url, block) { return DEADLINES.some(d => !d.done && d.url === url && d.block === block); }
+function fmtLeft(secs) {
+    if (secs <= 0) return 'PASSED';
+    const d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600),
+          m = Math.floor(secs % 3600 / 60), s = Math.floor(secs % 60);
+    return (d ? d + 'd ' : '') + String(h).padStart(2, '0') + 'h ' + String(m).padStart(2, '0') + 'm ' + String(s).padStart(2, '0') + 's';
+}
+function renderDeadlines() {
+    const list = document.getElementById('dlList');
+    const active = DEADLINES.filter(d => !d.done);
+    document.getElementById('dlCount').textContent = active.length ? active.length + ' tracked' : '';
+    if (!DEADLINES.length) {
+        list.innerHTML = '<li class="dl-empty">Nothing tracked. Open a site and click ⏰ next to a new entry to get reminders at 24h, 1h and when its deadline passes.</li>';
+        return;
+    }
+    const now = Date.now() / 1000;
+    list.innerHTML = DEADLINES.map(d => {
+        const left = d.due - now;
+        const cls = d.done ? 'done' : (left < 3600 ? 'soon' : '');
+        const when = new Date(d.due * 1000).toLocaleString();
+        return `<li class="dl-item ${cls}">
+            <span class="dl-left" data-due="${d.due}">${fmtLeft(left)}</span>
+            <div class="dl-info"><div class="dl-victim" title="${escHtml(d.victim)}">${escHtml(d.victim)}</div>
+                <div class="dl-meta">${escHtml(d.site)} · ${escHtml(when)} · by ${escHtml(d.added_by)}</div></div>
+            <button class="btn btn-red btn-sm" onclick="untrack('${encodeURIComponent(d.id)}')" title="Stop tracking">✕</button>
+        </li>`;
+    }).join('');
+}
+function tickDeadlines() {
+    const now = Date.now() / 1000;
+    document.querySelectorAll('.dl-left[data-due]').forEach(el => {
+        const left = +el.dataset.due - now;
+        el.textContent = fmtLeft(left);
+        el.closest('.dl-item').classList.toggle('soon', left > 0 && left < 3600);
+    });
+}
+async function loadDeadlines() {
+    try { DEADLINES = (await api('/api/deadlines')).deadlines || []; renderDeadlines(); } catch (e) {}
+}
+async function trackEntry(id, btn) {
+    const t = TRACK_BLOCKS[id];
+    if (!t) return;
+    const existing = DEADLINES.find(d => !d.done && d.url === t.url && d.block === t.block);
+    if (existing) { await untrack(encodeURIComponent(existing.id)); btn.classList.remove('on'); return; }
+    let data = await api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen });
+    if (data.need_date) {
+        const due = prompt("Couldn't find a deadline in this entry.\nEnter it (UTC), e.g. 2026-12-05 03:55 or 2d 4h:");
+        if (!due) return;
+        data = await api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen, due });
+    }
+    if (data.ok) {
+        btn.classList.add('on');
+        toast('⏰ Tracking: ' + new Date(data.deadline.due * 1000).toLocaleString());
+        loadDeadlines();
+    } else toast(data.error || 'Could not track that', 'error');
+}
+async function untrack(encId) {
+    await api('/api/deadlines', 'DELETE', { id: decodeURIComponent(encId) });
+    toast('Stopped tracking');
+    loadDeadlines();
+}
 
 // ─── Settings popup (1.6.1) ───
 function showPane(key) {
@@ -4605,6 +5559,9 @@ async function applyUpdate() {
 
 // Init
 bindSettings();
+loadDeadlines();
+setInterval(loadDeadlines, 30000);
+setInterval(tickDeadlines, 1000);
 if (location.hash === '#settings') openSettings();
 // Tab dots follow the older (non data-cfg) on/off boxes straight away too
 [['tgEnabled', 'telegram_enabled'], ['kwEnabled', 'keyword_alerts_enabled'], ['haEnabled', 'ha_webhook_enabled']]
@@ -4980,6 +5937,43 @@ def discord_reset():
     return _dc_result(True, "Forgot saved threads and status board")
 
 
+@app.route("/api/deadlines", methods=["GET"])
+def deadlines_list():
+    return jsonify({"deadlines": list_deadlines(), "now": _now_epoch()})
+
+
+@app.route("/api/deadlines", methods=["POST"])
+def deadlines_add():
+    data = request.json or {}
+    url, block = (data.get("url") or "").strip(), data.get("block") or ""
+    if not url or not block:
+        return jsonify({"ok": False, "error": "Missing entry"})
+    due = None
+    if data.get("due"):
+        due = parse_user_due(str(data["due"]))
+        if not due:
+            return jsonify({"ok": False, "error": "Couldn't read that date. Try 2026-12-05 03:55 (UTC) or 2d 4h"})
+    d, need = add_deadline(url, block, due, added_by="dashboard", seen_iso=data.get("seen"))
+    if need:
+        return jsonify({"ok": False, "need_date": True})
+    return jsonify({"ok": True, "deadline": d})
+
+
+@app.route("/api/deadlines", methods=["DELETE"])
+def deadlines_remove():
+    ok = remove_deadline((request.json or {}).get("id", ""), by="dashboard")
+    return jsonify({"ok": ok})
+
+
+@app.route("/api/rlive/test", methods=["POST"])
+def rlive_test():
+    cfg = load_config()
+    if not (cfg.get("rlive_api_key") or "").strip():
+        return jsonify({"ok": False, "error": "Paste your API key first"})
+    ok, detail = rl_validate(cfg)
+    return jsonify({"ok": ok, "detail": detail if ok else None, "error": None if ok else detail})
+
+
 @app.route("/api/discord/bot", methods=["GET"])
 def discord_bot_status():
     return jsonify(bot_status())
@@ -5110,6 +6104,9 @@ if __name__ == "__main__":
     if AUTOSTART and cfg.get("urls"):
         start_monitor("service start")
         add_log("INFO", "Monitor started automatically (WEBMON_AUTOSTART=1)")
+
+    # 1.7: deadline reminders run whether or not monitoring is started
+    start_deadline_loop()
 
     # 1.6: optional Discord slash-command bot
     if cfg.get("discord_bot_enabled"):

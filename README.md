@@ -57,6 +57,8 @@ and `.env` isn't tracked by git, so updates never touch them.
 | `WEBMON_SNAPSHOTS` | `~/webmon_snapshots` | Last HTML/text/screenshot per site |
 | `WEBMON_AUTOSTART` | `1` | Start monitoring when the service starts |
 | `WEBMON_DISCORD_STATE` | next to `WEBMON_STATE` | Discord thread IDs, status-board message, last digest |
+| `WEBMON_DEADLINES` | next to `WEBMON_STATE` | Tracked publication deadlines |
+| `WEBMON_RLIVE_STATE` | next to `WEBMON_STATE` | ransomware.live keyword-watch bookkeeping |
 
 After editing: `sudo systemctl restart webmon`.
 
@@ -193,7 +195,18 @@ others fall back to it.
 - A live status board (one message, edited after every check) and an
   optional daily digest.
 - Optional bot: `/status /check /pause /resume /priority /screenshot /changes
-  /digest /monitor /keyword`.
+  /digest /monitor /keyword /track /untrack /deadlines /search /group`. While
+  it's online, alerts carry ⏰ Track deadline, ✅ Reviewed and ⏸ Pause site
+  buttons.
+
+**Deadlines (1.7).** Click ⏰ next to a new entry (on the site page or a
+Discord alert) to get reminders at 24h, 1h and when its publication deadline
+passes. Only entries you pick are tracked.
+
+**ransomware.live (1.7).** With a free PRO API key (⚙ › ransomware.live),
+`/search` and `/group` cover every group ransomware.live tracks, new-entry
+cards show other groups' claims on the same victim, and the keyword list is
+checked against new claims every 30 minutes.
 
 ## Troubleshooting
 

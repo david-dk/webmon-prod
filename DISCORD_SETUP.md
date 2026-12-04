@@ -76,6 +76,9 @@ The bot lets you control webmon from Discord (including your phone):
 | `/digest` | Last-24h summary |
 | `/monitor start` / `/monitor stop` | Scheduled monitoring on or off |
 | `/keyword add` / `remove` / `list` | Manage keyword watch |
+| `/track entry` / `/untrack` / `/deadlines` | Follow a victim's publication deadline |
+| `/search acme` | Your sites' history, plus ransomware.live if set up |
+| `/group akira` | A group's profile from ransomware.live |
 
 Site names autocomplete from your nicknames.
 
@@ -96,6 +99,30 @@ Site names autocomplete from your nicknames.
 6. The status pill should change to **online**. In any channel, type `/` and the webmon commands appear.
 
 If the pill says "not installed", run `./update.sh` again (it installs `requirements.txt`), or `.venv/bin/pip install discord.py` in the install folder, then `sudo systemctl restart webmon`. If it says the token was rejected, reset the token in the Developer Portal and paste the new one.
+
+## Buttons and deadlines (1.7)
+
+While the bot is online it sends change and keyword alerts itself, so they
+carry buttons:
+
+- **⏰ Track deadline** (one per new entry): start reminders for that victim.
+  If webmon can't find a date in the entry, it asks you for one.
+- **✅ Reviewed**: marks the alert with your name and the time.
+- **⏸ Pause site**: pauses that site.
+
+Reminders arrive at 24 hours, 1 hour, and when the deadline passes. They go
+to the **Deadline reminders webhook** if you set one (a `#deadlines` channel
+works well), otherwise the keyword channel, otherwise the main one.
+
+After updating to 1.7, click **Invite bot to server** again and authorise.
+That gives the bot permission to post in forum threads. Until then, alerts
+in a forum channel still arrive by webhook, just without buttons.
+
+## ransomware.live (1.7)
+
+1. Sign up at my.ransomware.live and generate an API key (free).
+2. In webmon, go to **⚙ › ransomware.live**, paste the key, tick **Enabled**,
+   and click **Test key**.
 
 ## What each alert looks like
 

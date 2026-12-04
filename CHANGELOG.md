@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.7.0 (2026-12-05)
+
+- ⏰ Deadlines: click ⏰ next to a new entry (site page, or the button on a
+  Discord alert) to follow its publication deadline. webmon reads the date
+  from the entry, or asks for one. Reminders go to Discord (and Telegram) at
+  24h, 1h and when the deadline passes. A Deadlines card on the dashboard
+  counts them down. Only entries you pick are tracked.
+- With the Discord bot online, alerts are sent by the bot so they carry
+  buttons: ⏰ Track deadline, ✅ Reviewed, ⏸ Pause site. Webhooks still send
+  them (without buttons) if the bot is offline. Click "Invite bot" again
+  after updating so the bot can post in forum threads.
+- New bot commands: /track, /untrack, /deadlines, /search, /group.
+- ransomware.live (free PRO API key, ⚙ › ransomware.live): /search looks
+  through your sites' history and every group ransomware.live tracks;
+  /group shows a group's profile, leak sites and latest victims; new-entry
+  cards show other groups claiming the same victim; your keyword list is
+  checked against ransomware.live's newest claims every 30 minutes.
+
 ## v1.6.2 (2026-12-05)
 
 - Live countdown timers (e.g. "Time remaining: 0d 17h 51m 55s") no longer
