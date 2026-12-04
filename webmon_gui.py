@@ -13,12 +13,23 @@ set in .env next to this file and loaded by the systemd service):
   WEBMON_STATE      default ~/webmon_gui_state.json
   WEBMON_SNAPSHOTS  default ~/webmon_snapshots
   WEBMON_AUTOSTART  1 (default) starts monitoring on launch; 0 waits for the button
+  WEBMON_DISCORD_STATE  default: next to WEBMON_STATE, ending _discord.json
+  WEBMON_DEADLINES      default: next to WEBMON_STATE, ending _deadlines.json
+  WEBMON_RLIVE_STATE    default: next to WEBMON_STATE, ending _rlive.json
+
+Discord (1.6): webhook alerts need nothing extra. pillow (screenshot previews)
+and discord.py (optional slash-command bot) are in requirements.txt. Setup
+walkthrough: DISCORD_SETUP.md.
 
 Install / update: see install.sh and update.sh. Requirements: requirements.txt,
 then `playwright install chromium`.
 """
 
+import asyncio
+import base64
+import copy
 import hashlib
+import io
 import json
 import os
 import re
@@ -27,8 +38,9 @@ import subprocess
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 from urllib.parse import unquote, urlparse
 
 import requests
@@ -42,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.5.6"
+APP_VERSION = "1.7.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -60,6 +72,11 @@ AUTOSTART = _env("WEBMON_AUTOSTART", "1") not in ("0", "false", "no", "off")
 CONFIG_FILE = os.path.expanduser(_env("WEBMON_CONFIG", "~/webmon_gui_config.json"))
 STATE_FILE = os.path.expanduser(_env("WEBMON_STATE", "~/webmon_gui_state.json"))
 SNAPSHOT_DIR = os.path.expanduser(_env("WEBMON_SNAPSHOTS", "~/webmon_snapshots"))
+# 1.6: Discord bookkeeping (forum thread IDs, status-board message ID, last
+# digest date). Defaults to sit next to the state file, so a test copy run with
+# its own WEBMON_STATE can never post into the live install's threads.
+DISCORD_STATE_FILE = os.path.expanduser(_env(
+    "WEBMON_DISCORD_STATE", os.path.splitext(STATE_FILE)[0] + "_discord.json"))
 APP_LABEL = "DKrypt webmon [DEV]" if IS_DEV else "DKrypt webmon"
 LOG_LINES = deque(maxlen=500)
 
@@ -96,6 +113,54 @@ DEFAULT_CONFIG = {
     # (use the HA box's IP instead of .local if mDNS doesn't resolve here).
     "ha_webhook_enabled": False,
     "ha_webhook_url": "",
+    # 1.6: seizure / takedown detection: phrases that appear on law-enforcement
+    # seizure banners. Checked BEFORE the collapse guard, because a seizure
+    # page is tiny and would otherwise be written off as a failed render.
+    "seizure_detection": True,
+    "seizure_phrases": [
+        "this hidden site has been seized",
+        "this site has been seized",
+        "this domain has been seized",
+        "has been seized by",
+        "seized as part of",
+        "law enforcement operation",
+        "operation cronos",
+        "now under the control of",
+    ],
+    # ── 1.6: Discord (webhooks: no extra dependencies) ─────────────────────────
+    "discord_enabled": False,
+    "discord_webhook_url": "",            # main alerts (text channel OR forum channel)
+    "discord_forum_threads": False,       # main webhook is a Forum channel: one thread per site
+    "discord_keyword_webhook_url": "",    # optional loud channel for keyword + seizure hits
+    "discord_keyword_mention": "",        # role ID to ping, or "everyone" / "here"
+    "discord_ops_webhook_url": "",        # optional: health / Tor / monitor alerts
+    "discord_status_webhook_url": "",     # optional: live status board message
+    "discord_username": "DKrypt webmon",
+    "discord_avatar_url": "",
+    "discord_screenshots": True,          # cropped preview in the alert embed
+    "discord_attach_full_screenshot": True,
+    "discord_victim_cards": True,         # one card per new entry
+    "discord_alert_removals": True,       # alert when entries only disappear
+    "discord_health_alerts": True,        # site down / recovered
+    "discord_health_threshold": 3,        # failed checks in a row before "down"
+    "discord_partial_load_notices": False,  # quiet note when the collapse guard skips a check
+    "discord_monitor_state_alerts": True,  # monitor started / stopped
+    "discord_tor_alerts": True,           # Tor went down / came back
+    "discord_status_board": True,         # one message that is edited every cycle
+    "discord_digest_enabled": False,      # daily summary
+    "discord_digest_hour": 8,             # local hour (0-23) to send the digest
+    # ── Discord bot (optional: pip install discord.py) ───────────────────
+    "discord_bot_enabled": False,
+    "discord_bot_token": "",
+    "discord_bot_guild_id": "",           # your server ID: commands appear instantly
+    "discord_bot_role_id": "",            # optional: only this role may use commands
+    "discord_bot_alerts": True,           # 1.7: bot posts alerts itself, with buttons
+    "discord_deadline_webhook_url": "",   # 1.7: optional channel for deadline reminders
+    # ── 1.7: ransomware.live PRO API (free key from my.ransomware.live) ──
+    "rlive_enabled": False,
+    "rlive_api_key": "",
+    "rlive_enrich": True,                 # "also on ransomware.live" lines on new-entry cards
+    "rlive_keyword_watch": True,          # keyword watch across every group, every 30 min
     # dev 1.39: PRIORITY sites. Second, independent escalation path. Keywords
     # fire when a watched NAME appears anywhere; priority fires on ANY change to
     # a specific page you've flagged. Both land in the keyword chat + HA webhook.
@@ -206,10 +271,13 @@ UPTIME_CHECKS = 20
 MAX_DIFF_BLOCKS = 40
 # Cap on characters shown per changed block
 MAX_BLOCK_CHARS = 600
+# 1.6: keyword / priority hits remembered per site (feeds the Discord digest)
+KEYWORD_LOG_LIMIT = 50
 
 monitor_thread = None
 monitor_running = False
 monitor_lock = threading.Lock()
+_next_check_at = None   # 1.6: epoch seconds of the next scheduled cycle (status board)
 
 # Guard so the same URL isn't checked by two threads at once (a scheduled
 # cycle overlapping a manual "Check Now" makes both fight over Tor and fail).
@@ -327,11 +395,26 @@ def add_log(level, msg):
     print(f"[{ts}] [{level}] {msg}")
 
 
+def _safe(fn, *args, **kwargs):
+    """1.6: run a side-job (Discord alerts, status board) without letting it
+    break a check."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        add_log("WARN", f"{getattr(fn, '__name__', 'task')} failed: {e}")
+        return None
+
+
+def _in_background(fn, *args, **kwargs):
+    threading.Thread(target=_safe, args=(fn, *args), kwargs=kwargs, daemon=True).start()
+
+
 def load_config():
     if Path(CONFIG_FILE).exists():
         with open(CONFIG_FILE) as f:
             cfg = json.load(f)
-        merged = {**DEFAULT_CONFIG, **cfg}
+        # 1.6: deepcopy so list/dict defaults are never shared (and mutated) across calls
+        merged = {**copy.deepcopy(DEFAULT_CONFIG), **cfg}
         # Deep-merge the per-site block: start from the default settings for
         # each known site, then layer the user's saved overrides on top. This
         # lets new per-site defaults (e.g. INC's retry settings) reach an
@@ -339,7 +422,7 @@ def load_config():
         merged_sites = {}
         user_sites = cfg.get("sites") or {}
         for u, dflt in (DEFAULT_CONFIG.get("sites") or {}).items():
-            merged_sites[u] = {**dflt, **(user_sites.get(u) or {})}
+            merged_sites[u] = {**copy.deepcopy(dflt), **(user_sites.get(u) or {})}
         for u, uconf in user_sites.items():
             if u not in merged_sites:
                 merged_sites[u] = uconf
@@ -348,7 +431,7 @@ def load_config():
         merged.setdefault("nicknames", {})
         merged.setdefault("paused_urls", [])
         return merged
-    return DEFAULT_CONFIG.copy()
+    return copy.deepcopy(DEFAULT_CONFIG)
 
 
 def save_config(cfg):
@@ -638,6 +721,10 @@ def load_text_snapshot(url):
         with open(path, "r", encoding="utf-8") as f:
             return f.read()
     return None
+
+
+def screenshot_path(url):
+    return os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png")
 
 
 def has_screenshot(url):
@@ -1146,8 +1233,23 @@ def segment_blocks(html, cfg):
     return blocks
 
 
+# 1.6.2: live countdown timers ("Time remaining: 0d 17h 51m 55s", "17h 51m",
+# "02:14:09") tick on every check, so the same line looked new every time.
+# They're masked for COMPARISON only: the block text shown in alerts is
+# unchanged, and a real change elsewhere in the line (e.g. a new publication
+# deadline date) still counts as a change.
+_DUR = r"(?:{n}\s*(?:d|days?)\b[\s:,]*)?(?:{n}\s*(?:h|hrs?|hours?)\b[\s:,]*)?(?:{n}\s*(?:m|mins?|minutes?)\b[\s:,]*)?(?:{n}\s*(?:s|secs?|seconds?)\b)?".format(n=r"\d+")
+_COUNTDOWN_RE = re.compile(
+    r"(?<![\w:])(?=\d+\s*(?:d|days?|h|hrs?|hours?|m|mins?|minutes?)\b[\s:,]*\d)" + _DUR  # 0d 17h 51m 55s
+    + r"|\b\d{1,3}:\d{2}:\d{2}\b",                                                     # 17:51:55 style
+    re.I,
+)
+
+
 def _normalize(block):
-    return _REL_TIME_RE.sub("<time> ago", block).strip().lower()
+    block = _REL_TIME_RE.sub("<time> ago", block)
+    block = _COUNTDOWN_RE.sub("<countdown>", block)
+    return block.strip().lower()
 
 
 def _clip(text):
@@ -1184,6 +1286,22 @@ def compute_change(old_blocks, new_blocks):
 
 def content_hash(content):
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def detect_seizure(cfg, old_blocks, new_blocks):
+    """Look for law-enforcement seizure banner phrases.
+
+    Returns (new_hits, present): phrases that are on the page now but were not
+    before, and whether any phrase is on the page at all (used to re-arm).
+    """
+    phrases = [p.strip().lower() for p in cfg.get("seizure_phrases", []) if p and p.strip()]
+    if not phrases:
+        return [], False
+    new_text = "\n".join(new_blocks).lower()
+    old_text = "\n".join(old_blocks).lower()
+    present = [p for p in phrases if p in new_text]
+    new_hits = [p for p in present if p not in old_text]
+    return new_hits, bool(present)
 
 
 # ─────────────────────────────────────────────
@@ -1417,7 +1535,1420 @@ def notify_change(cfg, url, diff):
 
 
 # ─────────────────────────────────────────────
-# SHARED CHECK LOGIC (used by loop + manual check)
+# DISCORD (webhooks)
+# ─────────────────────────────────────────────
+# Everything here is plain HTTPS via requests: no extra dependency.
+# Webhook roles (all optional except the main one):
+#   main     -> change alerts. Can be a normal text channel, or a FORUM channel
+#               (turn on "forum mode") to get one thread per monitored site.
+#   keyword  -> keyword hits + seizure alerts, with a role ping. Falls back to main.
+#   ops      -> site down/up, Tor down/up, monitor started/stopped. Falls back to main.
+#   status   -> one live status-board message edited every cycle. Falls back to ops, then main.
+
+DC_GREEN = 0x00FF88
+DC_AMBER = 0xFFAA00
+DC_RED = 0xFF3366
+DC_BLUE = 0x00AAFF
+DC_PURPLE = 0xAA66FF
+DC_GREY = 0x6A6A80
+DC_POLICE = 0x3355FF
+
+DC_FILE_LIMIT = 9_500_000      # keep total uploads under Discord's 10 MB cap (non-boosted servers)
+DC_EMBED_BUDGET = 5800         # Discord caps all embeds in one message at 6000 characters
+DC_MAX_CARDS = 9               # 10 embeds per message: 1 summary + 9 entry cards
+
+_DC_HOOK_RE = re.compile(
+    r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+/?$"
+)
+_dc_lock = threading.RLock()
+
+STATUS_EMOJI = {
+    "ok": "🟢", "changed": "🟡", "error": "🔴", "baseline": "🔵",
+    "pending": "⚪", "paused": "⏸️",
+}
+
+
+def dc_valid_hook(url):
+    return bool(_DC_HOOK_RE.match((url or "").strip()))
+
+
+def _dc_enabled(cfg):
+    return bool(cfg.get("discord_enabled") and dc_valid_hook(cfg.get("discord_webhook_url")))
+
+
+def _dc_load_rt():
+    try:
+        with open(DISCORD_STATE_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _dc_save_rt(rt):
+    with open(DISCORD_STATE_FILE, "w") as f:
+        json.dump(rt, f, indent=2)
+
+
+def _now_epoch():
+    return int(time.time())
+
+
+def _epoch(iso):
+    try:
+        return int(datetime.fromisoformat(iso).timestamp())
+    except Exception:
+        return None
+
+
+def _rel(iso, empty="never"):
+    """Discord timestamp markup: renders as '5 minutes ago' in each viewer's own timezone."""
+    e = _epoch(iso) if iso else None
+    return f"<t:{e}:R>" if e else empty
+
+
+def _utc_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _trim(s, n):
+    s = str(s or "")
+    return s if len(s) <= n else s[: max(0, n - 1)] + "…"
+
+
+_MD_RE = re.compile(r"([\\*_`~|>#\[\]])")
+
+
+def _md(s):
+    """Escape Discord markdown so leak-site text can't break formatting."""
+    return _MD_RE.sub(r"\\\1", str(s or ""))
+
+
+def _footer():
+    return {"text": f"DKrypt webmon v{read_version()}"}
+
+
+def _site_thread(cfg, url):
+    nick = (cfg.get("nicknames", {}) or {}).get(url)
+    if not nick:
+        host = urlparse(url).hostname or url
+        nick = host if len(host) <= 30 else host[:24] + "…" + host[-6:]
+    return f"site:{url_to_filename(url)}", _trim(nick, 100)
+
+
+def _dc_hook(cfg, kind):
+    """Resolve which webhook a message kind goes to (with fallbacks)."""
+    main = (cfg.get("discord_webhook_url") or "").strip()
+    kw = (cfg.get("discord_keyword_webhook_url") or "").strip()
+    ops = (cfg.get("discord_ops_webhook_url") or "").strip()
+    status = (cfg.get("discord_status_webhook_url") or "").strip()
+    order = {
+        "site": [main],
+        "keyword": [kw, main],
+        "ops": [ops, main],
+        "status": [status, ops, main],
+        "digest": [main],
+        "deadline": [(cfg.get("discord_deadline_webhook_url") or "").strip(), kw, main],
+    }.get(kind, [main])
+    for h in order:
+        if dc_valid_hook(h):
+            return h.rstrip("/")
+    return None
+
+
+def _dc_is_forum(cfg, hook):
+    main = (cfg.get("discord_webhook_url") or "").strip().rstrip("/")
+    return bool(cfg.get("discord_forum_threads")) and hook == main
+
+
+def _dc_request(method, url, payload=None, files=None, params=None, headers=None):
+    """Call the Discord API. Returns (json_or_{}, None) or (None, error_text).
+    Retries on rate limits (429) using Discord's retry_after."""
+    for _ in range(4):
+        try:
+            if files:
+                multipart = {"payload_json": (None, json.dumps(payload or {}), "application/json")}
+                for i, (fname, data, mime) in enumerate(files):
+                    multipart[f"files[{i}]"] = (fname, data, mime)
+                r = requests.request(method, url, params=params, files=multipart, timeout=90, headers=headers)
+            elif method == "GET":
+                r = requests.request(method, url, params=params, timeout=20, headers=headers)
+            else:
+                r = requests.request(method, url, params=params, json=payload or {}, timeout=20, headers=headers)
+        except Exception as e:
+            return None, str(e)
+        if r.status_code == 429:
+            try:
+                wait = float(r.json().get("retry_after", 1))
+            except Exception:
+                wait = 1.0
+            time.sleep(min(wait, 15) + 0.25)
+            continue
+        if r.status_code >= 400:
+            try:
+                err = r.json()
+            except Exception:
+                err = {"message": (r.text or "")[:200]}
+            code = err.get("code", "?")
+            msg = f"HTTP {r.status_code}: {err.get('message', err)} (code {code})"
+            if str(code) == "220001":
+                msg += " - this webhook is in a Forum channel: tick 'Forum mode' under ⚙ › Discord"
+            if str(code) == "220003":
+                msg += " - 'Forum mode' is on but this webhook is a normal text channel: untick it under ⚙ › Discord"
+            if r.status_code == 404 and str(code) == "10015":
+                msg += " - the webhook was deleted in Discord; create a new one"
+            return None, msg
+        try:
+            return (r.json() if r.content else {}), None
+        except Exception:
+            return {}, None
+    return None, "Discord rate limit: gave up after retries"
+
+
+_THREAD_GONE_CODES = ("code 10003)", "code 50083)", "code 160005)")
+
+
+def dc_send(cfg, kind, payload, files=None, thread_key=None, thread_name=None, components=None):
+    """Post a message to the right webhook. In forum mode, routes into (and
+    creates on first use) a thread per thread_key. Returns (message_json, err).
+
+    1.7: when buttons are passed and the bot is online, the bot posts it (same
+    channel / thread) so the buttons work; otherwise the webhook posts it
+    without buttons."""
+    hook = _dc_hook(cfg, kind)
+    if not hook:
+        return None, "Discord webhook not configured"
+    payload = dict(payload)
+    if components and _bot_can_post(cfg):
+        with _dc_lock:
+            msg, err = _bot_send(cfg, hook, payload, files, thread_key, thread_name,
+                                 components, _dc_is_forum(cfg, hook))
+        if msg is not None:
+            return msg, None
+        add_log("WARN", f"Bot couldn't post this alert ({err}); sent by webhook without buttons. "
+                        f"Re-invite the bot from ⚙ › Discord Bot if it lacks permissions.")
+    payload.setdefault("username", (cfg.get("discord_username") or "DKrypt webmon")[:80])
+    if (cfg.get("discord_avatar_url") or "").startswith("http"):
+        payload.setdefault("avatar_url", cfg["discord_avatar_url"])
+    payload.setdefault("allowed_mentions", {"parse": []})
+    params = {"wait": "true"}
+
+    with _dc_lock:   # serialise posts: respects rate limits, avoids duplicate threads
+        if not _dc_is_forum(cfg, hook):
+            return _dc_request("POST", hook, payload, files, params)
+
+        key = thread_key or "general"
+        rt = _dc_load_rt()
+        tid = (rt.get("threads") or {}).get(key)
+        if tid:
+            msg, err = _dc_request("POST", hook, payload, files, {**params, "thread_id": tid})
+            if msg is not None:
+                return msg, None
+            if not any(c in err for c in _THREAD_GONE_CODES):
+                return None, err
+            # Thread was deleted / archived / locked: start a fresh one below.
+        payload["thread_name"] = _trim(thread_name or key, 100)
+        msg, err = _dc_request("POST", hook, payload, files, params)
+        if msg is not None and msg.get("channel_id"):
+            rt = _dc_load_rt()
+            rt.setdefault("threads", {})[key] = msg["channel_id"]
+            _dc_save_rt(rt)
+        return msg, err
+
+
+def dc_edit(hook, msg_id, payload, thread_id=None):
+    params = {"thread_id": thread_id} if thread_id else None
+    return _dc_request("PATCH", f"{hook}/messages/{msg_id}", payload, None, params)
+
+
+# ── Screenshots ──────────────────────────────
+
+def _dc_screenshot_files(cfg, url, include_full=None):
+    """Return (files, image_ref). Full-page leak-site captures are very tall, so
+    (with Pillow installed) a top-of-page preview is cropped for the embed and
+    the full PNG is attached too when it fits under the upload cap."""
+    path = screenshot_path(url)
+    if not os.path.exists(path):
+        return [], None
+    if include_full is None:
+        include_full = cfg.get("discord_attach_full_screenshot", True)
+    with open(path, "rb") as fh:
+        full = fh.read()
+
+    preview, pname, pmime = None, "preview.png", "image/png"
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(full)) as im:
+            w, h = im.size
+            max_h = max(900, int(w * 1.4))
+            crop = im.crop((0, 0, w, max_h)) if h > max_h else im.copy()
+            if crop.width > 1400:
+                crop = crop.resize((1400, int(crop.height * 1400 / crop.width)))
+            crop = crop.convert("RGB")
+            buf = io.BytesIO()
+            crop.save(buf, "PNG", optimize=True)
+            preview = buf.getvalue()
+            if len(preview) > 3_000_000:
+                buf = io.BytesIO()
+                crop.save(buf, "JPEG", quality=82)
+                preview, pname, pmime = buf.getvalue(), "preview.jpg", "image/jpeg"
+    except Exception:
+        preview = None   # Pillow not installed or unreadable image
+
+    files, ref, total = [], None, 0
+    if preview:
+        files.append((pname, preview, pmime))
+        ref, total = f"attachment://{pname}", len(preview)
+        if include_full and total + len(full) <= DC_FILE_LIMIT:
+            files.append(("full-page.png", full, "image/png"))
+    elif len(full) <= DC_FILE_LIMIT:
+        files.append(("screenshot.png", full, "image/png"))
+        ref = "attachment://screenshot.png"
+    return files, ref
+
+
+# ── Change alerts ────────────────────────────
+
+def _embed_len(e):
+    n = len(e.get("title", "")) + len(e.get("description", ""))
+    n += len((e.get("footer") or {}).get("text", ""))
+    for f in e.get("fields", []):
+        n += len(f.get("name", "")) + len(f.get("value", ""))
+    return n
+
+
+def _codeblock(lines, limit):
+    """Fit as many diff lines as possible in a ```diff block. Returns (text, shown)."""
+    out, used = [], len("```diff\n\n```")
+    for i, line in enumerate(lines):
+        line = line.replace("```", "'''")
+        if used + len(line) + 1 > limit:
+            return ("```diff\n" + "\n".join(out) + "\n```" if out else ""), i
+        out.append(line)
+        used += len(line) + 1
+    return ("```diff\n" + "\n".join(out) + "\n```" if out else ""), len(lines)
+
+
+def build_change_embeds(cfg, url, diff, when_iso=None, history=None, image_ref=None, test=False, enrich=None):
+    """Build the change alert. Returns (embeds, overflow_text_or_None)."""
+    name = nickname_for(cfg, url)
+    added = list(diff.get("added") or [])
+    removed = list(diff.get("removed") or [])
+    epoch = _epoch(when_iso) if when_iso else None
+    epoch = epoch or _now_epoch()
+    kws = [k.strip().lower() for k in cfg.get("keywords", []) if k and k.strip()]
+
+    if added:
+        color = DC_GREEN
+        headline = f"🆕 {len(added)} new" + (f" · 🗑️ {len(removed)} removed" if removed else "")
+    else:
+        color = DC_AMBER
+        headline = f"🗑️ {len(removed)} removed"
+    title = _trim(f"{'[TEST] ' if test else ''}{headline} | {name}", 256)
+
+    # One card per new entry (up to 9). Entries containing a watched keyword are red.
+    cards, card_budget = [], 3000
+    if cfg.get("discord_victim_cards", True) and added:
+        for b in added[:DC_MAX_CARDS]:
+            hit = any(k in b.lower() for k in kws)
+            desc = ("🚨 " if hit else "🆕 ") + "**" + _md(_trim(b, 280)) + "**"
+            found = (enrich or {}).get(b) or []
+            if found:
+                # 1.7: what ransomware.live knows about this victim (other claims, sector, country)
+                desc += "\n🌐 " + "\n🌐 ".join(rl_victim_line(v) for v in found[:2])
+                if len(found) > 2:
+                    desc += f"\n🌐 …{len(found) - 2} more on ransomware.live"
+            if card_budget - len(desc) < 0:
+                break
+            card_budget -= len(desc)
+            cards.append({"description": desc, "color": DC_RED if hit else DC_GREEN})
+    shown_as_cards = len(cards)
+
+    diff_lines = [f"+ {b}" for b in added[shown_as_cards:]] + [f"- {b}" for b in removed]
+    intro = f"**{_md(name)}** changed <t:{epoch}:R> · <t:{epoch}:f>"
+    if removed and not added:
+        intro += ("\n⚠️ Entries disappeared. That often means a ransom was paid, "
+                  "a negotiation started, or the post was pulled.")
+    if shown_as_cards:
+        intro += f"\nNew entries are shown as cards below."
+
+    fields = [{"name": "URL", "value": _trim(url, 1000), "inline": False}]
+    hist = history or []
+    if len(hist) > 1 and hist[1].get("ts"):
+        fields.append({"name": "Previous change", "value": _rel(hist[1]["ts"]), "inline": True})
+    fields.append({"name": "Changes logged", "value": str(max(len(hist), 1)), "inline": True})
+
+    used = len(title) + len(_footer()["text"]) + sum(len(f["name"]) + len(f["value"]) for f in fields)
+    used += sum(_embed_len(c) for c in cards)
+    desc_limit = max(300, min(4000, DC_EMBED_BUDGET - used - len(intro) - 4))
+    code, shown = _codeblock(diff_lines, desc_limit)
+    desc = intro + ("\n" + code if code else "")
+    overflow = None
+    if shown < len(diff_lines) or diff.get("truncated"):
+        hidden = len(diff_lines) - shown
+        if hidden:
+            desc += f"\n…and {hidden} more line(s) in **changes.txt**"
+        overflow = "\n".join([f"+ {b}" for b in added] + [f"- {b}" for b in removed])
+        if diff.get("truncated"):
+            overflow += "\n\n(the monitor capped this change list)"
+
+    main = {
+        "title": title,
+        "description": _trim(desc, 4096),
+        "color": color,
+        "fields": fields,
+        "timestamp": _utc_iso(),
+        "footer": _footer(),
+    }
+    if url.startswith("http"):
+        main["url"] = url
+    if image_ref:
+        main["image"] = {"url": image_ref}
+    return [main] + cards, overflow
+
+
+def dc_notify_change(cfg, url, diff, entry=None, test=False):
+    entry = entry or {}
+    files, ref = ([], None)
+    if cfg.get("discord_screenshots", True):
+        files, ref = _dc_screenshot_files(cfg, url)
+    enrich = _safe(rl_enrich_blocks, cfg, (diff.get("added") or [])[:DC_MAX_CARDS]) or {}
+    embeds, overflow = build_change_embeds(
+        cfg, url, diff, entry.get("last_changed"), entry.get("history"), ref, test, enrich)
+    txt = [("changes.txt", overflow.encode("utf-8"), "text/plain")] if overflow else []
+    name = nickname_for(cfg, url)
+    n_add, n_rem = len(diff.get("added") or []), len(diff.get("removed") or [])
+    content = (f"{'🧪 ' if test else ''}🆕 **{_md(_trim(name, 80))}**: {n_add} new entr{'y' if n_add == 1 else 'ies'}"
+               if n_add else f"{'🧪 ' if test else ''}🗑️ **{_md(_trim(name, 80))}**: {n_rem} entr{'y' if n_rem == 1 else 'ies'} removed")
+    payload = {"content": content, "embeds": embeds}
+    tkey, tname = ("test", "🧪 Tests") if test else _site_thread(cfg, url)
+    comps = _alert_buttons(cfg, url, diff.get("added") or [], entry.get("last_changed"))
+
+    msg, err = dc_send(cfg, "site", payload, files + txt, tkey, tname, components=comps)
+    if msg is None and err and err.startswith("HTTP 413"):
+        # Upload too big for this server: drop the images, keep the text.
+        for e in embeds:
+            e.pop("image", None)
+        msg, err = dc_send(cfg, "site", payload, txt, tkey, tname, components=comps)
+    return msg is not None, (err or "sent")
+
+
+def _alert_buttons(cfg, url, new_blocks, seen_iso=None):
+    """1.7: ⏰ per new entry (up to 9), then ✅ Reviewed and ⏸ Pause site."""
+    if not _bot_can_post(cfg):
+        return None
+    shown = list(new_blocks)[:DC_MAX_CARDS]
+    keys = register_entries(url, shown, seen_iso)
+    btns = [_btn("⏰", f"{i + 1}. {b}" if len(shown) > 1 else "Track deadline", f"t:{k}")
+            for i, (k, b) in enumerate(zip(keys, shown))]
+    btns += [_btn("✅", "Reviewed", f"r:{url_to_filename(url)[:12]}", style=3),
+             _btn("⏸️", "Pause site", f"p:{url_to_filename(url)[:12]}")]
+    return _components(btns)
+
+
+# ── Keyword + seizure alerts (loud) ──────────
+
+def _dc_mention(cfg):
+    m = (cfg.get("discord_keyword_mention") or "").strip()
+    if not m:
+        return "", {"parse": []}
+    ml = m.lower().lstrip("@")
+    if ml in ("everyone", "here"):
+        return f"@{ml}", {"parse": ["everyone"]}
+    digits = re.sub(r"\D", "", m)
+    if digits:
+        return f"<@&{digits}>", {"roles": [digits]}
+    return "", {"parse": []}
+
+
+def dc_notify_escalation(cfg, url, diff, hits, reason, test=False):
+    """Loud alert (role ping) for the two escalation paths:
+    "keyword" (watched name in new content), "priority" (any change on a
+    priority site), or "keyword_and_priority". Mirrors notify_escalation()."""
+    name = nickname_for(cfg, url)
+    kw_list = ", ".join(sorted({k for k, _ in hits})) if hits else ""
+    mention, allowed = _dc_mention(cfg)
+    if reason == "keyword":
+        head, short = f"🚨 KEYWORD MATCH: {kw_list}", f"Keyword match **{_md(_trim(kw_list, 200))}**"
+    elif reason == "priority":
+        head, short = f"🚨 PRIORITY SITE UPDATED | {name}", "Priority site updated"
+    else:
+        head, short = (f"🚨 PRIORITY SITE UPDATED + KEYWORD MATCH: {kw_list}",
+                       f"Priority site updated + keyword **{_md(_trim(kw_list, 200))}**")
+    parts = [f"🔎 **{_md(kw)}**\n> {_md(_trim(block, 500))}" for kw, block in (hits or [])]
+    desc = f"On **{_md(name)}**"
+    if parts:
+        desc += "\n\n" + "\n\n".join(parts)
+    diff = diff or {}
+    if reason != "keyword" and (diff.get("added") or diff.get("removed")):
+        lines = [f"+ {b}" for b in diff.get("added") or []] + [f"- {b}" for b in diff.get("removed") or []]
+        code, _ = _codeblock(lines, max(300, 3800 - len(desc)))
+        desc += "\n" + code
+    embed = {
+        "title": _trim(("[TEST] " if test else "") + head, 256),
+        "description": _trim(desc, 4000),
+        "color": DC_RED,
+        "fields": [
+            {"name": "Site", "value": _trim(name, 1024), "inline": True},
+            {"name": "Detected", "value": f"<t:{_now_epoch()}:R>", "inline": True},
+            {"name": "URL", "value": _trim(url, 1000), "inline": False},
+        ],
+        "timestamp": _utc_iso(),
+        "footer": _footer(),
+    }
+    files, ref = (_dc_screenshot_files(cfg, url, include_full=False)
+                  if cfg.get("discord_screenshots", True) else ([], None))
+    if ref:
+        embed["image"] = {"url": ref}
+    content = f"{mention} 🚨 {short} on **{_md(_trim(name, 80))}**".strip()
+    payload = {"content": content, "embeds": [embed], "allowed_mentions": allowed}
+    tkey, tname = ("test", "🧪 Tests") if test else _site_thread(cfg, url)
+    track = [b for _, b in (hits or [])] or list(diff.get("added") or [])
+    msg, err = dc_send(cfg, "keyword", payload, files, tkey, tname,
+                       components=_alert_buttons(cfg, url, track))
+    return msg is not None, (err or "sent")
+
+
+def dc_notify_keywords(cfg, url, hits, test=False):
+    return dc_notify_escalation(cfg, url, None, hits, "keyword", test)
+
+
+def notify_seizure(cfg, url, phrases, new_blocks):
+    """Possible law-enforcement takedown: loud alert on Discord + Telegram."""
+    name = nickname_for(cfg, url)
+    lines = [b for b in new_blocks if any(p in b.lower() for p in phrases)][:5]
+    if _dc_enabled(cfg):
+        mention, allowed = _dc_mention(cfg)
+        embed = {
+            "title": _trim(f"🚔 POSSIBLE SEIZURE / TAKEDOWN | {name}", 256),
+            "description": _trim(
+                f"**{_md(name)}** now shows law-enforcement wording.\n\n"
+                + "\n".join(f"> {_md(_trim(b, 400))}" for b in lines), 4000),
+            "color": DC_POLICE,
+            "fields": [
+                {"name": "Matched", "value": _trim(", ".join(phrases), 1024), "inline": False},
+                {"name": "URL", "value": _trim(url, 1000), "inline": False},
+            ],
+            "timestamp": _utc_iso(),
+            "footer": _footer(),
+        }
+        files, ref = _dc_screenshot_files(cfg, url, include_full=False)
+        if ref:
+            embed["image"] = {"url": ref}
+        payload = {"content": f"{mention} 🚔 Possible seizure of **{_md(_trim(name, 80))}**".strip(),
+                   "embeds": [embed], "allowed_mentions": allowed}
+        msg, err = dc_send(cfg, "keyword", payload, files, *_site_thread(cfg, url))
+        add_log("INFO" if msg is not None else "ERROR",
+                f"Seizure alert to Discord: {'sent' if msg is not None else err}")
+    if cfg.get("ha_webhook_enabled"):
+        hok, hdetail = notify_ha_webhook(cfg, url, [], reason="seizure",
+                                         diff={"added": lines, "removed": []})
+        add_log("INFO" if hok else "ERROR", f"Seizure alert to Home Assistant: {hdetail}")
+    if cfg.get("telegram_enabled"):
+        tmsg = "\n".join([
+            f"🚔 <b>POSSIBLE SEIZURE / TAKEDOWN: {_tg_escape(name)}</b>",
+            f"URL: {_tg_escape(url)}",
+            f"Matched: {_tg_escape(', '.join(phrases))}", "",
+        ] + [f"• {_tg_escape(_trim(b, 400))}" for b in lines])[:3900]
+        send_telegram(cfg, tmsg)
+        if (cfg.get("keyword_chat_id") or "").strip():
+            send_telegram(cfg, tmsg, chat_id=cfg["keyword_chat_id"].strip())
+
+
+# ── Ops alerts (health, Tor, monitor) ────────
+
+def dc_ops(cfg, title, desc, color, fields=None, content=None):
+    if not _dc_enabled(cfg):
+        return False, "Discord disabled"
+    embed = {"title": _trim(title, 256), "description": _trim(desc, 4000), "color": color,
+             "timestamp": _utc_iso(), "footer": _footer()}
+    if fields:
+        embed["fields"] = fields
+    payload = {"embeds": [embed]}
+    if content:
+        payload["content"] = content
+    msg, err = dc_send(cfg, "ops", payload, None, "system", "⚙️ System")
+    return msg is not None, (err or "sent")
+
+
+def _fmt_duration(seconds):
+    seconds = max(0, int(seconds))
+    d, rem = divmod(seconds, 86400)
+    h, rem = divmod(rem, 3600)
+    m = rem // 60
+    parts = [f"{d}d"] if d else []
+    if h:
+        parts.append(f"{h}h")
+    if m or not parts:
+        parts.append(f"{m}m")
+    return " ".join(parts)
+
+
+def _health_strip(entry, n=UPTIME_CHECKS):
+    """1.6.1: the dashboard's uptime strip as emoji, oldest on the left.
+    Returns (strip, ups, total)."""
+    checks = list((entry or {}).get("checks") or [])[-n:]
+    ups = sum(1 for c in checks if c.get("up"))
+    strip = "⬛" * (n - len(checks)) + "".join("🟩" if c.get("up") else "🟥" for c in checks)
+    return strip, ups, len(checks)
+
+
+def _health_field(entry):
+    strip, ups, total = _health_strip(entry)
+    return {"name": f"Last {UPTIME_CHECKS} checks (oldest first)",
+            "value": f"{strip}\n**{ups}/{total}** up" if total else f"{strip}\nNo checks yet",
+            "inline": False}
+
+
+def record_check_result(cfg, state, url, result, error_msg=None):
+    """Track consecutive failures per site and send down / recovered alerts."""
+    entry = state.setdefault(url, {})
+    name = nickname_for(cfg, url)
+    now = datetime.now().isoformat(timespec="seconds")
+    if result == "error":
+        entry["fail_streak"] = int(entry.get("fail_streak", 0)) + 1
+        entry.setdefault("down_since", now)
+        if error_msg:
+            entry["last_error"] = _trim(error_msg, 300)
+        thr = max(1, int(cfg.get("discord_health_threshold", 3) or 3))
+        if (entry["fail_streak"] >= thr and not entry.get("down_alerted")
+                and cfg.get("discord_health_alerts", True) and _dc_enabled(cfg)):
+            ok, detail = dc_ops(
+                cfg, f"🔴 {name} is not loading",
+                f"**{_md(name)}** failed **{entry['fail_streak']}** checks in a row "
+                f"(first failure {_rel(entry['down_since'])}).",
+                DC_RED,
+                [_health_field(entry),
+                 {"name": "Last error", "value": _trim(entry.get("last_error") or "Page only partly loaded", 1000)},
+                 {"name": "URL", "value": _trim(url, 1000)}])
+            entry["down_alerted"] = True
+            add_log("INFO" if ok else "ERROR", f"Site-down alert for {name}: {detail}")
+    elif result in ("ok", "changed", "baseline"):
+        if entry.get("down_alerted") and cfg.get("discord_health_alerts", True) and _dc_enabled(cfg):
+            since = _epoch(entry.get("down_since") or now) or _now_epoch()
+            ok, detail = dc_ops(
+                cfg, f"🟢 {name} is back",
+                f"**{_md(name)}** loaded again after about **{_fmt_duration(_now_epoch() - since)}** "
+                f"({entry.get('fail_streak', 0)} failed checks).", DC_GREEN, [_health_field(entry)])
+            add_log("INFO" if ok else "ERROR", f"Recovery alert for {name}: {detail}")
+        for k in ("fail_streak", "down_since", "down_alerted", "last_error"):
+            entry.pop(k, None)
+
+
+def tor_is_active():
+    """True / False from systemd, or None if it can't be determined."""
+    try:
+        r = subprocess.run(["systemctl", "is-active", "tor@default"],
+                           capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() == "active"
+    except Exception:
+        return None
+
+
+_tor_last = None
+
+
+def watch_tor(cfg):
+    global _tor_last
+    now = tor_is_active()
+    if now is None:
+        return
+    if cfg.get("discord_tor_alerts", True) and _dc_enabled(cfg):
+        if now is False and _tor_last is not False:
+            dc_ops(cfg, "🧅 Tor is down",
+                   "The Tor service is not running, so .onion sites can't be checked. "
+                   "Click the TOR badge in the dashboard to restart it.", DC_RED)
+        elif now is True and _tor_last is False:
+            dc_ops(cfg, "🧅 Tor is back", "The Tor service is running again.", DC_GREEN)
+    _tor_last = now
+
+
+def dc_monitor_state(running, source="dashboard"):
+    cfg = load_config()
+    if cfg.get("discord_monitor_state_alerts", True) and _dc_enabled(cfg):
+        if running:
+            dc_ops(cfg, "▶️ Monitoring started",
+                   f"Started from {_md(source)}. Checking {len(cfg.get('urls', []))} site(s) "
+                   f"every {int(cfg.get('interval_seconds', 1800)) // 60} min.", DC_BLUE)
+        else:
+            dc_ops(cfg, "⏹️ Monitoring stopped",
+                   f"Stopped from {_md(source)}. No sites will be checked until it is started again.",
+                   DC_AMBER)
+    dc_update_status_board(cfg, load_state())
+
+
+# ── Status board (one message, edited in place) ─
+
+def _count_recent(hist, since, until=None):
+    n = 0
+    for h in hist or []:
+        e = _epoch(h.get("ts"))
+        if e and e >= since and (until is None or e < until):
+            n += len(h.get("added") or [])
+    return n
+
+
+def build_status_embed(cfg, state):
+    urls = cfg.get("urls", [])
+    paused = set(cfg.get("paused_urls", []))
+    tor = tor_is_active()
+    day_ago = _now_epoch() - 86400
+
+    head = [f"Monitor: {'🟢 **running**' if monitor_running else '🔴 **stopped**'}"
+            f"  ·  Tor: {'🟢 up' if tor else ('🔴 down' if tor is False else '❔ unknown')}"]
+    if monitor_running and _next_check_at:
+        head.append(f"Next check <t:{_next_check_at}:R>")
+    head.append(f"Updated <t:{_now_epoch()}:R>")
+
+    fields, worst, overflow = [], "ok", []
+    for i, u in enumerate(urls):
+        s = state.get(u, {}) or {}
+        status = "paused" if u in paused else (s.get("status") or "pending")
+        if status == "error":
+            worst = "error"
+        elif status == "changed" and worst != "error":
+            worst = "changed"
+        new24 = _count_recent(s.get("history"), day_ago)
+        prio = "🚨 " if ((cfg.get("sites") or {}).get(u) or {}).get("priority") else ""
+        line = f"{STATUS_EMOJI.get(status, '⚪')} {prio}{nickname_for(cfg, u)}"
+        if i >= 24:
+            overflow.append(_trim(line, 80))
+            continue
+        strip, ups, total = _health_strip(s, 10)
+        val = [strip + (f" {ups}/{total}" if total else ""),
+               f"Checked {_rel(s.get('last_checked'))}", f"Changed {_rel(s.get('last_changed'), '-')}"]
+        if new24:
+            val.append(f"🆕 {new24} new in 24h")
+        if s.get("fail_streak"):
+            val.append(f"⚠️ {s['fail_streak']} failed in a row")
+        fields.append({"name": _trim(line, 256), "value": _trim("\n".join(val), 1024), "inline": True})
+
+    desc = "\n".join(head)
+    if overflow:
+        desc += "\n\n" + "\n".join(overflow)
+    if not urls:
+        desc += "\n\nNo sites configured yet."
+    return {
+        "title": "📡 DKrypt webmon status",
+        "description": _trim(desc, 4000),
+        "color": {"ok": DC_GREEN, "changed": DC_AMBER, "error": DC_RED}[worst],
+        "fields": fields,
+        "timestamp": _utc_iso(),
+        "footer": {"text": f"Live board · edited after every check · v{read_version()}"},
+    }
+
+
+def dc_update_status_board(cfg, state, force_new=False):
+    if not _dc_enabled(cfg) or not cfg.get("discord_status_board", True):
+        return False, "status board off"
+    hook = _dc_hook(cfg, "status")
+    payload = {"embeds": [build_status_embed(cfg, state)]}
+    hook_id = url_to_filename(hook)
+    with _dc_lock:
+        sb = (_dc_load_rt().get("status_board") or {})
+        if not force_new and sb.get("hook") == hook_id and sb.get("id"):
+            msg, err = dc_edit(hook, sb["id"], payload, sb.get("thread_id"))
+            if msg is not None:
+                return True, "updated"
+        msg, err = dc_send(cfg, "status", payload, None, "status", "📊 Status board")
+        if msg is None:
+            return False, err
+        rt = _dc_load_rt()
+        rt["status_board"] = {
+            "hook": hook_id, "id": msg.get("id"),
+            "thread_id": msg.get("channel_id") if _dc_is_forum(cfg, hook) else None,
+        }
+        _dc_save_rt(rt)
+        return True, "posted new board (pin it in Discord)"
+
+
+# ── Daily digest ─────────────────────────────
+
+def build_digest_embed(cfg, state, hours=24):
+    now = _now_epoch()
+    since, wk, prev_wk = now - hours * 3600, now - 7 * 86400, now - 14 * 86400
+    paused = set(cfg.get("paused_urls", []))
+    fields, total_new, total_rem, kw_hits, down = [], 0, 0, [], []
+    for u in cfg.get("urls", []):
+        s = state.get(u, {}) or {}
+        hist = s.get("history") or []
+        new_items, rem = [], 0
+        for h in hist:
+            e = _epoch(h.get("ts"))
+            if e and e >= since:
+                new_items.extend(h.get("added") or [])
+                rem += len(h.get("removed") or [])
+        c7, cprev = _count_recent(hist, wk), _count_recent(hist, prev_wk, wk)
+        arrow = "📈" if c7 > cprev else ("📉" if c7 < cprev else "➖")
+        total_new += len(new_items)
+        total_rem += rem
+        for k in s.get("keyword_log") or []:
+            e = _epoch(k.get("ts"))
+            if e and e >= since:
+                kw_hits.append(f"🚨 **{_md(k.get('kw'))}** on {_md(nickname_for(cfg, u))}")
+        status = "paused" if u in paused else (s.get("status") or "pending")
+        if status == "error":
+            down.append(nickname_for(cfg, u))
+        val = [f"🆕 {len(new_items)} new · 🗑️ {rem} removed",
+               f"7 days: {c7} {arrow} (week before: {cprev})"]
+        val += [f"• {_md(_trim(b, 90))}" for b in new_items[:3]]
+        if len(new_items) > 3:
+            val.append(f"…and {len(new_items) - 3} more")
+        if len(fields) < 24:
+            fields.append({"name": _trim(f"{STATUS_EMOJI.get(status, '⚪')} {nickname_for(cfg, u)}", 256),
+                           "value": _trim("\n".join(val), 1024), "inline": False})
+    desc = [f"**{total_new}** new and **{total_rem}** removed entries across "
+            f"**{len(cfg.get('urls', []))}** site(s) in the last {hours}h."]
+    if kw_hits:
+        desc += ["", "**Keyword hits**"] + kw_hits[:10]
+    if down:
+        desc += ["", "**Currently failing:** " + ", ".join(_md(d) for d in down)]
+    emb = {
+        "title": f"🗞️ Daily digest · {datetime.now().strftime('%a %d %b %Y')}",
+        "description": _trim("\n".join(desc), 4000),
+        "color": DC_RED if kw_hits else (DC_GREEN if total_new else DC_GREY),
+        "fields": fields,
+        "timestamp": _utc_iso(),
+        "footer": _footer(),
+    }
+    # Keep inside the 6000-character message cap
+    while _embed_len(emb) > DC_EMBED_BUDGET and emb["fields"]:
+        emb["fields"].pop()
+    return emb
+
+
+def dc_send_digest(cfg, state=None):
+    state = state if state is not None else load_state()
+    msg, err = dc_send(cfg, "digest", {"embeds": [build_digest_embed(cfg, state)]},
+                       None, "digest", "🗞️ Daily digest")
+    return msg is not None, (err or "sent")
+
+
+def maybe_send_digest(cfg):
+    if not _dc_enabled(cfg) or not cfg.get("discord_digest_enabled"):
+        return
+    now = datetime.now()
+    if now.hour < int(cfg.get("discord_digest_hour", 8) or 0):
+        return
+    today = now.date().isoformat()
+    with _dc_lock:
+        rt = _dc_load_rt()
+        if rt.get("last_digest") == today:
+            return
+        rt["last_digest"] = today
+        _dc_save_rt(rt)
+    ok, detail = dc_send_digest(cfg)
+    add_log("INFO" if ok else "ERROR", f"Daily digest: {detail}")
+
+
+# ── Tests from the Discord card ──────────────
+
+_DC_TARGETS = {
+    "main": ("site", "discord_webhook_url", "Change alerts land here."),
+    "keyword": ("keyword", "discord_keyword_webhook_url", "Keyword, priority-site and seizure alerts land here, with your role ping."),
+    "ops": ("ops", "discord_ops_webhook_url", "Site down / recovered, Tor and monitor start/stop alerts land here."),
+    "status": ("status", "discord_status_webhook_url", "The live status board lives here."),
+}
+
+
+def dc_test(cfg, target):
+    if target not in _DC_TARGETS:
+        return False, "Unknown target"
+    kind, key, what = _DC_TARGETS[target]
+    if not dc_valid_hook(cfg.get("discord_webhook_url")):
+        return False, "Main webhook URL is missing or not a Discord webhook URL"
+    note = ""
+    if target != "main" and not dc_valid_hook(cfg.get(key)):
+        note = f" (no {target} webhook set, so it went to the main one)"
+    content, allowed = ("", {"parse": []})
+    if target == "keyword":
+        content, allowed = _dc_mention(cfg)
+        content = (content + " ping test").strip() if content else ""
+    embed = {"title": f"✅ Discord test: {target}", "description": what + note,
+             "color": DC_GREEN, "timestamp": _utc_iso(), "footer": _footer()}
+    payload = {"embeds": [embed], "allowed_mentions": allowed}
+    if content:
+        payload["content"] = content
+    msg, err = dc_send(cfg, kind, payload, None, "test", "🧪 Tests")
+    return (msg is not None), (err or f"Sent{note}")
+
+
+def dc_sample(cfg):
+    """Send a realistic sample change alert (plus a keyword alert if keywords exist)."""
+    urls = cfg.get("urls", [])
+    state = load_state()
+    url = urls[0] if urls else "http://exampleleaksiteexampleleaksite.onion/blog"
+    entry = state.get(url, {})
+    diff = entry.get("last_diff") if (entry.get("last_diff") or {}).get("added") else {
+        "added": ["Acme Logistics Pty Ltd · acmelogistics.com.au · 1.2 TB · Australia",
+                  "Example Health Group · examplehealth.com · 640 GB · USA"],
+        "removed": ["Old Victim Corp · oldvictim.com"],
+        "truncated": False,
+    }
+    ok, detail = dc_notify_change(cfg, url, diff, entry, test=True)
+    if ok and cfg.get("keywords"):
+        kw = cfg["keywords"][0]
+        dc_notify_keywords(cfg, url, [(kw, f"Sample entry mentioning {kw}")], test=True)
+    return ok, detail
+
+
+# ─────────────────────────────────────────────
+# 1.7: BOT-SENT ALERTS (buttons) + DEADLINE TRACKER
+# ─────────────────────────────────────────────
+# When the Discord bot is online, change / keyword / deadline alerts are
+# posted BY THE BOT (same look, same channels as the webhooks) so they can
+# carry buttons: ⏰ Track deadline, ✅ Reviewed, ⏸ Pause site. If the bot is
+# off or a post fails, the webhook sends it as before, just without buttons.
+#
+# Deadlines: you pick which victims to follow (⏰ in Discord or on the
+# dashboard, or /track). webmon reads the publication deadline from the entry
+# text, or asks for one, then sends reminders at 24h and 1h and when it passes.
+
+DISCORD_API = "https://discord.com/api/v10"
+DEADLINES_FILE = os.path.expanduser(_env(
+    "WEBMON_DEADLINES", os.path.splitext(STATE_FILE)[0] + "_deadlines.json"))
+_dl_lock = threading.RLock()
+DEADLINE_STAGES = (("24h", 86400), ("1h", 3600), ("passed", 0))
+ENTRY_REGISTRY_LIMIT = 3000
+
+_MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+_DT_ISO_RE = re.compile(
+    r"\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*(UTC|GMT|Z)?", re.I)
+_DT_DMY_RE = re.compile(
+    r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})(?:[ ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?", re.I)
+_DT_MON_RE = re.compile(
+    r"\b(?:(\d{1,2})\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:(\d{1,2}),?\s+)?(\d{4})"
+    r"(?:[ ,]+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?)?", re.I)
+_DUR_PART_RE = re.compile(r"(\d+)\s*(d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\b", re.I)
+
+
+def _utc_epoch(y, mo, d, h=0, mi=0, s=0):
+    try:
+        return int(datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(s or 0),
+                            tzinfo=timezone.utc).timestamp())
+    except Exception:
+        return None
+
+
+def parse_deadline(text, seen_epoch=None):
+    """Find a publication deadline in an entry's text. Leak sites almost always
+    show UTC, so times without a zone are read as UTC. Falls back to a
+    countdown ("2d 4h 10m") counted from when the entry was seen."""
+    text = text or ""
+    for rx, order in ((_DT_ISO_RE, "ymd"), (_DT_DMY_RE, "dmy")):
+        m = rx.search(text)
+        if m:
+            g = m.groups()
+            y, mo, d = (g[0], g[1], g[2]) if order == "ymd" else (g[2], g[1], g[0])
+            e = _utc_epoch(y, mo, d, g[3], g[4], g[5])
+            if e:
+                return e
+    m = _DT_MON_RE.search(text)
+    if m:
+        day = m.group(1) or m.group(3)
+        if day:
+            e = _utc_epoch(m.group(4), _MONTHS[m.group(2).lower()[:3]], day, m.group(5), m.group(6), m.group(7))
+            if e:
+                return e
+    m = _COUNTDOWN_RE.search(text)
+    if m:
+        secs = 0
+        for n, unit in _DUR_PART_RE.findall(m.group(0)):
+            u = unit[0].lower()
+            secs += int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u]
+        if not secs:
+            hh = re.match(r"(\d+):(\d{2}):(\d{2})", m.group(0))
+            if hh:
+                secs = int(hh.group(1)) * 3600 + int(hh.group(2)) * 60 + int(hh.group(3))
+        if secs:
+            return int(seen_epoch or _now_epoch()) + secs
+    return None
+
+
+def parse_user_due(text):
+    """A deadline typed by a person: '2026-12-05 03:55', '5 Dec 2026 14:00',
+    or a duration like '2d 4h'. UTC unless stated."""
+    t = (text or "").strip()
+    return parse_deadline(t, _now_epoch()) if t else None
+
+
+def _dl_load():
+    try:
+        with open(DEADLINES_FILE) as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    data.setdefault("deadlines", [])
+    data.setdefault("entries", {})
+    return data
+
+
+def _dl_save(data):
+    with open(DEADLINES_FILE, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+def entry_key(url, block):
+    return hashlib.sha1(f"{url}|{block}".encode("utf-8")).hexdigest()[:12]
+
+
+def register_entries(url, blocks, seen_iso=None):
+    """Remember new entries so a ⏰ button pressed later can find them."""
+    if not blocks:
+        return []
+    keys = []
+    with _dl_lock:
+        data = _dl_load()
+        ents = data["entries"]
+        for b in blocks:
+            k = entry_key(url, b)
+            keys.append(k)
+            ents.setdefault(k, {"url": url, "block": b, "ts": seen_iso or datetime.now().isoformat(timespec="seconds")})
+        if len(ents) > ENTRY_REGISTRY_LIMIT:
+            for k in sorted(ents, key=lambda k: ents[k].get("ts", ""))[: len(ents) - ENTRY_REGISTRY_LIMIT]:
+                ents.pop(k, None)
+        _dl_save(data)
+    return keys
+
+
+def get_entry(key):
+    with _dl_lock:
+        return _dl_load()["entries"].get(key)
+
+
+def list_deadlines(include_done=True):
+    with _dl_lock:
+        dls = _dl_load()["deadlines"]
+    dls = [d for d in dls if include_done or not d.get("done")]
+    return sorted(dls, key=lambda d: (bool(d.get("done")), d.get("due", 0)))
+
+
+def find_deadline(key):
+    for d in list_deadlines():
+        if d.get("key") == key and not d.get("done"):
+            return d
+    return None
+
+
+def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
+    """Track one entry. Returns (deadline, None) or (None, 'need_date')."""
+    cfg = load_config()
+    key = entry_key(url, block)
+    existing = find_deadline(key)
+    if existing and not due:
+        return existing, None
+    if not due:
+        due = parse_deadline(block, _epoch(seen_iso) if seen_iso else None)
+    if not due:
+        return None, "need_date"
+    left = due - _now_epoch()
+    d = {
+        "id": key + "-" + str(due), "key": key, "url": url,
+        "site": nickname_for(cfg, url), "victim": _trim(block, 300), "block": block,
+        "due": int(due), "added_by": str(added_by)[:80],
+        "added_at": datetime.now().isoformat(timespec="seconds"),
+        # A stage you're already inside when you start tracking isn't re-announced.
+        "sent": [name for name, thr in DEADLINE_STAGES[:2] if left <= thr],
+        "done": False,
+    }
+    with _dl_lock:
+        data = _dl_load()
+        data["deadlines"] = [x for x in data["deadlines"] if not (x.get("key") == key and not x.get("done"))]
+        data["deadlines"].append(d)
+        _dl_save(data)
+    register_entries(url, [block], seen_iso)
+    add_log("INFO", f"⏰ Tracking deadline for {_trim(block, 60)} on {d['site']} "
+                    f"(due {datetime.fromtimestamp(d['due'], timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}, by {added_by})")
+    return d, None
+
+
+def remove_deadline(dl_id_or_key, by="dashboard"):
+    with _dl_lock:
+        data = _dl_load()
+        gone = [d for d in data["deadlines"] if d.get("id") == dl_id_or_key or d.get("key") == dl_id_or_key]
+        data["deadlines"] = [d for d in data["deadlines"] if d not in gone]
+        _dl_save(data)
+    for d in gone:
+        add_log("INFO", f"⏰ Stopped tracking {_trim(d.get('victim'), 60)} ({by})")
+    return bool(gone)
+
+
+def _fmt_left(secs):
+    return _fmt_duration(secs) if secs > 0 else "now"
+
+
+def send_deadline_reminder(cfg, d, stage):
+    due, left = d["due"], d["due"] - _now_epoch()
+    victim = d.get("victim") or ""
+    site = d.get("site") or nickname_for(cfg, d.get("url", ""))
+    if stage == "passed":
+        title = f"⌛ Deadline passed: {victim}"
+        desc = (f"Publication deadline on **{_md(site)}** was <t:{due}:F> (<t:{due}:R>).\n"
+                f"Check the site for a data dump.")
+        color = DC_RED
+    else:
+        title = f"⏰ {'24 hours' if stage == '24h' else '1 hour'} left: {victim}"
+        desc = f"Publication on **{_md(site)}** <t:{due}:R>, at <t:{due}:F>."
+        color = DC_AMBER if stage == "24h" else DC_RED
+    sent_any = False
+    if _dc_enabled(cfg):
+        mention, allowed = _dc_mention(cfg) if stage != "24h" else ("", {"parse": []})
+        embed = {"title": _trim(title, 256), "description": desc, "color": color,
+                 "fields": [{"name": "Entry", "value": _trim(_md(d.get("block") or victim), 1000)},
+                            {"name": "URL", "value": _trim(d.get("url", ""), 1000)}],
+                 "timestamp": _utc_iso(), "footer": {"text": f"Tracked by {d.get('added_by', '?')} · webmon v{read_version()}"}}
+        payload = {"content": (f"{mention} " if mention else "") + f"⏰ **{_md(_trim(victim, 80))}**",
+                   "embeds": [embed], "allowed_mentions": allowed}
+        comps = _components([
+            _btn("🔍", "Check site now", f"c:{url_to_filename(d.get('url', ''))[:12]}"),
+            _btn("🗑️", "Stop tracking", f"u:{d['key']}"),
+        ]) if stage != "passed" else _components([
+            _btn("🔍", "Check site now", f"c:{url_to_filename(d.get('url', ''))[:12]}")])
+        msg, err = dc_send(cfg, "deadline", payload, None, "deadlines", "⏰ Deadlines", components=comps)
+        sent_any = msg is not None
+        add_log("INFO" if sent_any else "ERROR", f"Deadline reminder ({stage}) for {_trim(victim, 50)}: {err or 'sent'}")
+    if cfg.get("telegram_enabled"):
+        tmsg = (f"⏰ <b>{_tg_escape(title)}</b>\nSite: {_tg_escape(site)}\n"
+                f"Deadline: {datetime.fromtimestamp(due, timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}\n"
+                f"URL: {_tg_escape(d.get('url', ''))}")
+        ok, _ = send_telegram(cfg, tmsg)
+        sent_any = sent_any or ok
+    return sent_any
+
+
+def check_deadlines(cfg=None):
+    cfg = cfg or load_config()
+    now = _now_epoch()
+    due_now = []
+    with _dl_lock:
+        data = _dl_load()
+        for d in data["deadlines"]:
+            if d.get("done"):
+                continue
+            left = d["due"] - now
+            stage = next((name for name, thr in reversed(DEADLINE_STAGES) if left <= thr), None)
+            if stage and stage not in d.get("sent", []):
+                due_now.append((d, stage))
+                order = [n for n, _ in DEADLINE_STAGES]
+                d["sent"] = sorted(set(d.get("sent", [])) | set(order[: order.index(stage) + 1]), key=order.index)
+                if stage == "passed":
+                    d["done"], d["done_at"] = True, now
+        # Tidy: passed deadlines drop off a week later.
+        data["deadlines"] = [d for d in data["deadlines"]
+                             if not (d.get("done") and now - int(d.get("done_at", now)) > 7 * 86400)]
+        _dl_save(data)
+    for d, stage in due_now:
+        _safe(send_deadline_reminder, cfg, d, stage)
+
+
+def _deadline_loop():
+    """Background jobs that run whether or not monitoring is started:
+    deadline reminders (every 30 s) and the ransomware.live keyword watch
+    (throttled to every 30 min inside rl_watch_keywords)."""
+    while True:
+        _safe(check_deadlines)
+        _safe(rl_watch_keywords)
+        time.sleep(30)
+
+
+def start_deadline_loop():
+    threading.Thread(target=_deadline_loop, daemon=True, name="deadlines").start()
+
+
+# ── Bot posting (REST, so it works from any thread) ──
+
+def _btn(emoji, label, cid, style=2, disabled=False):
+    b = {"type": 2, "style": style, "label": _trim(label, 80), "custom_id": f"wm:{cid}"[:100]}
+    if emoji:
+        b["emoji"] = {"name": emoji}
+    if disabled:
+        b["disabled"] = True
+    return b
+
+
+def _components(buttons):
+    """Pack buttons into action rows (5 per row, 5 rows max)."""
+    buttons = buttons[:25]
+    return [{"type": 1, "components": buttons[i:i + 5]} for i in range(0, len(buttons), 5)]
+
+
+def _bot_can_post(cfg):
+    return bool(cfg.get("discord_bot_enabled") and cfg.get("discord_bot_alerts", True)
+                and (cfg.get("discord_bot_token") or "").strip() and _bot.get("status") == "online")
+
+
+def _hook_channel(hook):
+    """The channel a webhook posts into (cached). Webhook URLs answer GET without auth."""
+    hid = url_to_filename(hook)
+    with _dc_lock:
+        rt = _dc_load_rt()
+        ch = (rt.get("hook_channels") or {}).get(hid)
+    if ch:
+        return ch, None
+    info, err = _dc_request("GET", hook)
+    if info is None or not info.get("channel_id"):
+        return None, err or "webhook has no channel"
+    with _dc_lock:
+        rt = _dc_load_rt()
+        rt.setdefault("hook_channels", {})[hid] = info["channel_id"]
+        _dc_save_rt(rt)
+    return info["channel_id"], None
+
+
+def _bot_send(cfg, hook, payload, files, thread_key, thread_name, components, forum):
+    token = (cfg.get("discord_bot_token") or "").strip()
+    headers = {"Authorization": f"Bot {token}"}
+    ch, err = _hook_channel(hook)
+    if not ch:
+        return None, err
+    body = {k: v for k, v in payload.items() if k not in ("username", "avatar_url", "thread_name")}
+    body["components"] = components
+    if not forum:
+        return _dc_request("POST", f"{DISCORD_API}/channels/{ch}/messages", body, files, None, headers)
+    key = thread_key or "general"
+    tid = ((_dc_load_rt().get("threads")) or {}).get(key)
+    if tid:
+        msg, err = _dc_request("POST", f"{DISCORD_API}/channels/{tid}/messages", body, files, None, headers)
+        if msg is not None or not any(c in (err or "") for c in _THREAD_GONE_CODES):
+            return msg, err
+    thread, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch}/threads",
+                              {"name": _trim(thread_name or key, 100), "message": body}, files, None, headers)
+    if thread is None:
+        return None, err
+    rt = _dc_load_rt()
+    rt.setdefault("threads", {})[key] = thread["id"]
+    _dc_save_rt(rt)
+    first = thread.get("message") or {}
+    return {"id": first.get("id", thread["id"]), "channel_id": thread["id"]}, None
+
+
+# ─────────────────────────────────────────────
+# 1.7: RANSOMWARE.LIVE (PRO API)
+# ─────────────────────────────────────────────
+# Free key from my.ransomware.live, sent as X-API-KEY. Used for:
+#   - /search and /group in Discord (every group ransomware.live tracks)
+#   - "also claimed by" lines on new-entry cards (lookups by the entry's domain)
+#   - keyword watch across ALL groups: /victims/recent is polled every 30 min
+# Calls are cached and kept low (the free tier has a daily quota).
+# ransomware.live's terms: commercial use needs the owner's permission.
+
+RLIVE_API = "https://api-pro.ransomware.live"
+RLIVE_STATE_FILE = os.path.expanduser(_env(
+    "WEBMON_RLIVE_STATE", os.path.splitext(STATE_FILE)[0] + "_rlive.json"))
+RLIVE_POLL_SECONDS = 1800
+_rl_cache = {}
+_rl_lock = threading.RLock()
+_DOMAIN_RE = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,24}))\b", re.I)
+_NOT_DOMAINS = (".onion", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".zip", ".rar", ".7z", ".txt", ".html", ".php")
+
+
+def rl_enabled(cfg):
+    return bool(cfg.get("rlive_enabled") and (cfg.get("rlive_api_key") or "").strip())
+
+
+def rl_get(cfg, path, params=None, ttl=600):
+    """GET from the PRO API with a small cache. Returns (json, None) or (None, error)."""
+    key = (cfg.get("rlive_api_key") or "").strip()
+    if not key:
+        return None, "No ransomware.live API key set"
+    ck = path + "?" + json.dumps(params or {}, sort_keys=True)
+    with _rl_lock:
+        hit = _rl_cache.get(ck)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1], None
+    try:
+        r = requests.get(RLIVE_API + path, params=params, timeout=20,
+                         headers={"X-API-KEY": key, "Accept": "application/json",
+                                  "User-Agent": f"DKrypt-webmon/{read_version()}"})
+    except Exception as e:
+        return None, f"ransomware.live unreachable: {e}"
+    if r.status_code in (401, 403):
+        return None, "ransomware.live rejected the API key (check it at my.ransomware.live)"
+    if r.status_code == 429:
+        return None, "ransomware.live rate limit reached, try again later"
+    if r.status_code == 404:
+        return [], None
+    if r.status_code >= 400:
+        return None, f"ransomware.live HTTP {r.status_code}"
+    try:
+        data = r.json()
+    except Exception:
+        return None, "ransomware.live sent something that isn't JSON"
+    with _rl_lock:
+        _rl_cache[ck] = (time.time(), data)
+        if len(_rl_cache) > 500:
+            for k in sorted(_rl_cache, key=lambda k: _rl_cache[k][0])[:100]:
+                _rl_cache.pop(k, None)
+    return data, None
+
+
+def _rl_list(data):
+    """Victim lists come back bare or wrapped ({"victims": [...]} etc.)."""
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for k in ("victims", "results", "data", "items"):
+            if isinstance(data.get(k), list):
+                return data[k]
+        for v in data.values():
+            if isinstance(v, list) and v and isinstance(v[0], dict):
+                return v
+    return []
+
+
+def rl_search(cfg, q, limit=10):
+    data, err = rl_get(cfg, "/victims/search", {"q": q})
+    if data is None:
+        return None, err
+    return _rl_list(data)[:limit], None
+
+
+def rl_group(cfg, name):
+    data, err = rl_get(cfg, f"/groups/{requests.utils.quote(name.strip().lower(), safe='')}", ttl=3600)
+    if data is None:
+        return None, err
+    if isinstance(data, dict) and isinstance(data.get("group"), dict):
+        data = data["group"]
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    return data or None, (None if data else "Group not found")
+
+
+def rl_validate(cfg):
+    data, err = rl_get(cfg, "/validate", ttl=0)
+    if data is None:
+        return False, err
+    who = ""
+    if isinstance(data, dict):
+        who = data.get("client") or data.get("client_id") or data.get("name") or ""
+    return True, f"Key works{(' (' + str(who) + ')') if who else ''}"
+
+
+def _v(v, *keys, default=""):
+    for k in keys:
+        if isinstance(v, dict) and v.get(k):
+            return v[k]
+    return default
+
+
+def rl_victim_line(v, with_link=True):
+    name = _md(_trim(_v(v, "victim", "post_title"), 70))
+    group = _md(_v(v, "group", "group_name"))
+    when = str(_v(v, "discovered", "attackdate", "published"))[:10]
+    bits = [b for b in (_v(v, "country"), _md(_v(v, "activity"))) if b]
+    link = _v(v, "permalink")
+    head = f"[{name}]({link})" if (with_link and link) else f"**{name}**"
+    return f"{head} · **{group}** · {when}" + (f" · {' · '.join(bits)}" if bits else "")
+
+
+def _domain_in(text):
+    for m in _DOMAIN_RE.finditer(text or ""):
+        d = m.group(1).lower().strip(".")
+        if not d.endswith(_NOT_DOMAINS) and "." in d and not d.replace(".", "").isdigit():
+            return d
+    return None
+
+
+def rl_enrich_blocks(cfg, blocks, max_lookups=9):
+    """For new entries with a domain, look them up on ransomware.live.
+    Returns {block: [victim, ...]} for the ones found."""
+    if not rl_enabled(cfg) or not cfg.get("rlive_enrich", True):
+        return {}
+    out = {}
+    for b in list(blocks)[:max_lookups]:
+        dom = _domain_in(b)
+        if not dom:
+            continue
+        found, err = rl_search(cfg, dom, limit=5)
+        if found:
+            out[b] = found
+        elif err:
+            add_log("WARN", f"ransomware.live lookup failed: {err}")
+            break
+    return out
+
+
+def _rl_load():
+    try:
+        with open(RLIVE_STATE_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _rl_save(st):
+    with open(RLIVE_STATE_FILE, "w") as f:
+        json.dump(st, f, indent=2)
+
+
+def rl_watch_keywords(cfg=None, force=False):
+    """Keyword watch across every group ransomware.live tracks (not just your
+    sites). Each victim alerts once per keyword."""
+    cfg = cfg or load_config()
+    if not rl_enabled(cfg) or not cfg.get("rlive_keyword_watch", True) or not cfg.get("keyword_alerts_enabled"):
+        return 0
+    st = _rl_load()
+    if not force and time.time() - float(st.get("last_poll", 0)) < RLIVE_POLL_SECONDS:
+        return 0
+    data, err = rl_get(cfg, "/victims/recent", ttl=60)
+    st["last_poll"] = time.time()
+    if data is None:
+        _rl_save(st)
+        add_log("WARN", f"ransomware.live keyword watch: {err}")
+        return 0
+    seen = set(st.get("alerted", []))
+    kws = [k for k in cfg.get("keywords", []) if (k or "").strip()]
+    fired = 0
+    for v in _rl_list(data):
+        text = f"{_v(v, 'victim', 'post_title')} {_v(v, 'website')} {_v(v, 'description')}"
+        for kw in kws:
+            tag = f"{_v(v, 'id') or text[:80]}|{kw.lower()}"
+            if tag in seen or kw.strip().lower() not in text.lower():
+                continue
+            seen.add(tag)
+            fired += 1
+            _safe(rl_notify_keyword, cfg, kw, v)
+    st["alerted"] = list(seen)[-5000:]
+    _rl_save(st)
+    return fired
+
+
+def rl_notify_keyword(cfg, kw, v):
+    name = _v(v, "victim", "post_title")
+    group = _v(v, "group", "group_name")
+    link = _v(v, "permalink")
+    add_log("ALERT", f"🚨 KEYWORD MATCH on ransomware.live: {kw} ({name}, {group})")
+    if _dc_enabled(cfg):
+        mention, allowed = _dc_mention(cfg)
+        embed = {
+            "title": _trim(f"🚨 KEYWORD MATCH (ransomware.live): {kw}", 256),
+            "description": _trim(f"Claimed by **{_md(group)}**, a group webmon may not be watching directly.\n\n"
+                                 + rl_victim_line(v), 4000),
+            "color": DC_RED, "timestamp": _utc_iso(), "footer": _footer(),
+            "fields": [{"name": "Website", "value": _trim(_v(v, "website", default="-"), 1000), "inline": True},
+                       {"name": "Discovered", "value": str(_v(v, "discovered", default="-"))[:19], "inline": True}],
+        }
+        if link:
+            embed["url"] = link
+        shot = _v(v, "screenshot")
+        if str(shot).startswith("http"):
+            embed["image"] = {"url": shot}
+        payload = {"content": f"{mention} 🚨 Keyword **{_md(kw)}** claimed by **{_md(group)}** (ransomware.live)".strip(),
+                   "embeds": [embed], "allowed_mentions": allowed}
+        msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
+        add_log("INFO" if msg is not None else "ERROR", f"ransomware.live keyword alert to Discord: {err or 'sent'}")
+    if cfg.get("telegram_enabled") and (cfg.get("keyword_chat_id") or "").strip():
+        send_telegram(cfg, "\n".join([
+            f"🚨🚨 <b>KEYWORD MATCH (ransomware.live): {_tg_escape(kw)}</b>", "",
+            f"Victim: <b>{_tg_escape(name)}</b>", f"Group: {_tg_escape(group)}",
+            f"Website: {_tg_escape(_v(v, 'website', default='-'))}", f"Link: {_tg_escape(link or '-')}"]),
+            chat_id=cfg["keyword_chat_id"].strip())
+    if cfg.get("ha_webhook_enabled"):
+        _safe(notify_ha_webhook, cfg, link or "", [(kw, f"{name} ({group})")], reason="keyword")
+
+
+# ─────────────────────────────────────────────
+# SHARED CHECK LOGIC (used by loop + manual check + Discord bot)
 # ─────────────────────────────────────────────
 
 def process_url(url, cfg, state, manual=False):
@@ -1442,7 +2973,7 @@ def process_url(url, cfg, state, manual=False):
     floor = int(scfg.get("render_min_blocks", 0))
     expected = max(floor, baseline_n // 2)
     attempts = max(1, int(scfg.get("render_attempts", 1)))
-    shot = os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png")
+    shot = screenshot_path(url)
 
     html = None
     rendered = False
@@ -1510,6 +3041,21 @@ def process_url(url, cfg, state, manual=False):
     # existing baseline), so a half-loaded first visit can't become the
     # baseline and turn the next good load into "53 new posts".
     got = len(content_blocks(html, scfg))
+
+    # 1.6: seizure / takedown check runs BEFORE the load guards below. A
+    # seizure banner is a tiny page, so they would otherwise write it off as a
+    # failed load and you'd never hear about it. Fires once per site, re-arms
+    # when the wording disappears again.
+    if cfg.get("seizure_detection", True) and prev.get("hash"):
+        sz_new, sz_present = detect_seizure(
+            cfg, content_blocks(old_html, scfg) if old_html else [], content_blocks(html, scfg))
+        if sz_new and not prev.get("seizure_alerted"):
+            add_log("ALERT", f"🚔 POSSIBLE SEIZURE on {label}: {', '.join(sz_new)}")
+            _safe(notify_seizure, cfg, url, sz_new, content_blocks(html, scfg))
+            prev = {**prev, "seizure_alerted": now}
+        elif not sz_present and prev.get("seizure_alerted"):
+            prev = {k: v for k, v in prev.items() if k != "seizure_alerted"}
+
     if floor > 0 and got < floor:
         add_log("WARN", f"{label}: page didn't load fully ({got} items, need at least "
                         f"{floor}) - skipped this check"
@@ -1567,7 +3113,12 @@ def process_url(url, cfg, state, manual=False):
             add_log("WARN", f"{label}: page didn't load fully this time "
                             f"(only {len(new_blocks)} of ~{len(old_blocks)} items came through) - "
                             f"skipped this check and kept the last good copy")
-            state[url] = {**prev, "last_checked": now, "status": "error"}
+            state[url] = {**prev, "last_checked": now, "status": "error",
+                          "last_error": f"Page only partly loaded ({len(new_blocks)} of ~{len(old_blocks)} items)"}
+            if cfg.get("discord_partial_load_notices") and _dc_enabled(cfg):
+                _safe(dc_ops, cfg, f"🌫️ {label}: partial load skipped",
+                      f"Only {len(new_blocks)} of ~{len(old_blocks)} items came through, so this check "
+                      f"was skipped and the last good copy kept.", DC_GREY)
             return "error"
 
         save_snapshot(url, html, scfg, do_screenshot=not rendered)
@@ -1587,6 +3138,7 @@ def process_url(url, cfg, state, manual=False):
         # on every later check. This is an EXTRA alert; the normal change alert
         # below still goes out regardless.
         fired = list(prev.get("keywords_fired", []))
+        klog = list(prev.get("keyword_log", []))
         hits = []
         if cfg.get("keyword_alerts_enabled") and diff["added"]:
             watch = [k for k in cfg.get("keywords", []) if k.strip().lower() not in
@@ -1628,12 +3180,23 @@ def process_url(url, cfg, state, manual=False):
                     add_log("INFO", f"Home Assistant webhook fired ({reason})")
                 else:
                     add_log("ERROR", f"Home Assistant webhook FAILED: {hdetail}")
+            # 1.6: same escalation to the loud Discord channel (role ping).
+            if _dc_enabled(cfg):
+                dok, ddetail = _safe(dc_notify_escalation, cfg, url, diff, hits, reason) or (False, "error")
+                add_log("INFO" if dok else "ERROR",
+                        f"Discord escalation {'sent' if dok else 'FAILED'} ({reason}): {ddetail}")
             fired.extend(k for k, _ in hits)
+            for k, b in hits:
+                klog.insert(0, {"ts": now, "kw": k, "block": _clip(b)})
+            if is_priority:
+                klog.insert(0, {"ts": now, "kw": "priority update", "block": ""})
+            klog = klog[:KEYWORD_LOG_LIMIT]
 
         state[url] = {
+            **prev,   # 1.6: keep health / seizure bookkeeping across changes
             "hash": h, "fmt": fmt, "last_checked": now, "last_changed": now,
             "status": "changed", "last_diff": diff, "history": history,
-            "keywords_fired": fired,
+            "keywords_fired": fired, "keyword_log": klog,
             "checks": prev.get("checks", []),
         }
         ok, detail = notify_change(cfg, url, diff)
@@ -1641,6 +3204,10 @@ def process_url(url, cfg, state, manual=False):
             add_log("INFO", "Telegram notification + screenshot sent")
         elif cfg.get("telegram_enabled"):
             add_log("ERROR", f"Telegram failed: {detail}")
+        if _dc_enabled(cfg) and (diff["added"] or cfg.get("discord_alert_removals", True)):
+            dok, ddetail = _safe(dc_notify_change, cfg, url, diff, state[url]) or (False, "error")
+            add_log("INFO" if dok else "ERROR",
+                    f"Discord alert {'sent' if dok else 'FAILED'}: {ddetail}")
         return "changed"
 
     # No change
@@ -1658,13 +3225,42 @@ def record_check(state, url, up):
     state[url] = entry
 
 
+def _check_one(url, cfg, state, manual=False):
+    """Check one site: in-flight guard, uptime strip, error capture, and (1.6)
+    the Discord site-down / recovered tracking. Shared by the scheduled loop,
+    CHECK NOW and the Discord bot."""
+    label = nickname_for(cfg, url)
+    tag = "[Manual] " if manual else ""
+    try:
+        if not _acquire_check(url):
+            add_log("INFO", f"{tag}{label}: a check is already running, skipping this one")
+            return "busy"
+        try:
+            result = process_url(url, cfg, state, manual=manual)
+            record_check(state, url, result != "error")
+        finally:
+            _release_check(url)
+    except Exception as e:
+        add_log("ERROR", f"Error checking {label}: {e}")
+        entry = state.get(url, {})
+        entry["status"] = "error"
+        entry["last_checked"] = datetime.now().isoformat(timespec="seconds")
+        state[url] = entry
+        record_check(state, url, False)
+        _safe(record_check_result, cfg, state, url, "error", str(e))
+        return "error"
+    _safe(record_check_result, cfg, state, url, result)
+    return result
+
+
 def monitor_loop():
-    global monitor_running
+    global monitor_running, _next_check_at
     while monitor_running:
         cfg = load_config()
         loaded_at = time.time()
         state = load_state()
         paused = set(cfg.get("paused_urls", []))
+        _safe(watch_tor, cfg)
 
         if not cfg["urls"]:
             add_log("WARN", "No URLs configured, sleeping…")
@@ -1673,33 +3269,684 @@ def monitor_loop():
                 if url in paused:
                     add_log("INFO", f"Skipping paused site: {nickname_for(cfg, url)}")
                     continue
-                try:
-                    if _acquire_check(url):
-                        try:
-                            result = process_url(url, cfg, state, manual=False)
-                            record_check(state, url, result != "error")
-                        finally:
-                            _release_check(url)
-                    else:
-                        add_log("INFO", f"{nickname_for(cfg, url)}: a check is already running, skipping this one")
-                except Exception as e:
-                    add_log("ERROR", f"Error checking {nickname_for(cfg, url)}: {e}")
-                    entry = state.get(url, {})
-                    entry["status"] = "error"
-                    entry["last_checked"] = datetime.now().isoformat(timespec="seconds")
-                    state[url] = entry
-                    record_check(state, url, False)
+                _check_one(url, cfg, state, manual=False)
             apply_pending_kw_resets(state, loaded_at)
             save_state(state)
 
         interval = cfg.get("interval_seconds", 1800)
+        _next_check_at = _now_epoch() + int(interval)
+        _safe(dc_update_status_board, cfg, state)
         add_log("INFO", f"Next check in {interval}s ({interval // 60} min)")
-        for _ in range(interval):
+        for i in range(interval):
             if not monitor_running:
                 break
+            if i % 60 == 0:
+                _safe(maybe_send_digest, load_config())
             time.sleep(1)
 
+    _next_check_at = None
     add_log("INFO", "Monitor stopped")
+
+
+def start_monitor(source="dashboard"):
+    global monitor_thread, monitor_running
+    with monitor_lock:
+        if monitor_running:
+            return False
+        monitor_running = True
+        monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
+        monitor_thread.start()
+        add_log("INFO", "Monitor started" + (f" ({source})" if source != "dashboard" else ""))
+    _in_background(dc_monitor_state, True, source)
+    return True
+
+
+def stop_monitor(source="dashboard"):
+    global monitor_running
+    with monitor_lock:
+        if not monitor_running:
+            return False
+        monitor_running = False
+        add_log("INFO", "Stopping monitor…" + (f" ({source})" if source != "dashboard" else ""))
+    _in_background(dc_monitor_state, False, source)
+    return True
+
+
+def start_manual_check(urls=None, source="dashboard"):
+    """CHECK NOW in the background. urls=None means every active site; an
+    explicit list (from the Discord bot) is checked even if paused."""
+    def do_check():
+        cfg = load_config()
+        loaded_at = time.time()
+        state = load_state()
+        paused = set(cfg.get("paused_urls", []))
+        for url in (urls or cfg["urls"]):
+            if urls is None and url in paused:
+                add_log("INFO", f"[Manual] Skipping paused site: {nickname_for(cfg, url)}")
+                continue
+            _check_one(url, cfg, state, manual=True)
+        apply_pending_kw_resets(state, loaded_at)
+        save_state(state)
+        _safe(dc_update_status_board, cfg, state)
+
+    if source != "dashboard":
+        add_log("INFO", f"Manual check requested ({source})")
+    threading.Thread(target=do_check, daemon=True).start()
+
+
+def set_paused(url, paused_flag=None):
+    """Pause / resume a site. paused_flag=None toggles. Returns new state or None."""
+    cfg = load_config()
+    if url not in cfg["urls"]:
+        return None
+    paused = cfg.setdefault("paused_urls", [])
+    now_paused = (url not in paused) if paused_flag is None else bool(paused_flag)
+    if now_paused and url not in paused:
+        paused.append(url)
+    elif not now_paused and url in paused:
+        paused.remove(url)
+    save_config(cfg)
+    add_log("INFO", f"{'Paused' if now_paused else 'Resumed'}: {nickname_for(cfg, url)}")
+    return now_paused
+
+
+def set_priority(url, flag=None):
+    """Turn the priority flag on/off for one site. Stored under cfg["sites"][url]
+    so it travels with the site's other overrides. Returns new state or None."""
+    cfg = load_config()
+    if url not in cfg["urls"]:
+        return None
+    site = cfg.setdefault("sites", {}).setdefault(url, {})
+    now_priority = (not bool(site.get("priority"))) if flag is None else bool(flag)
+    site["priority"] = now_priority
+    save_config(cfg)
+    add_log("INFO", f"Priority {'ON' if now_priority else 'off'}: {nickname_for(cfg, url)}")
+    return now_priority
+
+
+# ─────────────────────────────────────────────
+# DISCORD BOT (optional slash commands: pip install discord.py)
+# ─────────────────────────────────────────────
+# Runs in its own thread with its own asyncio loop, next to Flask and the
+# monitor. Webhook alerts work without it; the bot adds two-way control:
+#   /status  /check [site]  /pause site  /resume site  /priority site  /screenshot site
+#   /track entry  /untrack  /deadlines   (1.7) plus buttons on bot-sent alerts
+#   /changes site  /digest  /monitor start|stop  /keyword add|remove|list
+
+_bot = {"thread": None, "loop": None, "client": None, "status": "stopped", "detail": ""}
+_bot_lock = threading.Lock()
+
+
+def bot_installed():
+    try:
+        import discord  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def bot_invite_url(token):
+    """The first part of a bot token is the bot's ID in base64: build the invite link from it."""
+    try:
+        first = (token or "").strip().split(".")[0]
+        first += "=" * (-len(first) % 4)
+        cid = base64.urlsafe_b64decode(first).decode()
+        if cid.isdigit():
+            # 1.7: View Channel, Send Messages, Embed Links, Attach Files, Read Message
+            # History, Create Public Threads, Send Messages in Threads (forum posts)
+            perms = 1024 | 2048 | 16384 | 32768 | 65536 | (1 << 35) | (1 << 38)
+            return (f"https://discord.com/oauth2/authorize?client_id={cid}"
+                    f"&scope=bot+applications.commands&permissions={perms}")
+    except Exception:
+        pass
+    return ""
+
+
+def bot_status():
+    cfg = load_config()
+    alive = bool(_bot["thread"] and _bot["thread"].is_alive())
+    status = _bot["status"] if (alive or _bot["status"] == "error") else "stopped"
+    if not bot_installed():
+        status, detail = "missing", "discord.py is not installed: pip install discord.py"
+    elif not cfg.get("discord_bot_enabled"):
+        status, detail = ("stopped" if not alive else status), "Bot is turned off under ⚙ › Discord Bot"
+    else:
+        detail = _bot["detail"]
+    return {"status": status, "detail": detail, "installed": bot_installed(),
+            "invite_url": bot_invite_url(cfg.get("discord_bot_token"))}
+
+
+def start_bot():
+    cfg = load_config()
+    token = (cfg.get("discord_bot_token") or "").strip()
+    if not cfg.get("discord_bot_enabled"):
+        return False, "Bot is turned off under ⚙ › Discord Bot"
+    if not token:
+        return False, "No bot token set"
+    if not bot_installed():
+        _bot.update(status="missing", detail="pip install discord.py")
+        return False, "discord.py is not installed (pip install discord.py)"
+    with _bot_lock:
+        if _bot["thread"] and _bot["thread"].is_alive():
+            return True, "Bot already running"
+        t = threading.Thread(target=_bot_thread, args=(token,), daemon=True)
+        _bot.update(thread=t, status="starting", detail="Connecting to Discord…")
+        t.start()
+    add_log("INFO", "Discord bot starting…")
+    return True, "Bot starting"
+
+
+def stop_bot():
+    loop, client, t = _bot["loop"], _bot["client"], _bot["thread"]
+    if loop and client and loop.is_running():
+        try:
+            asyncio.run_coroutine_threadsafe(client.close(), loop).result(timeout=15)
+        except Exception:
+            pass
+    if t and t.is_alive():
+        t.join(timeout=15)
+    _bot.update(thread=None, loop=None, client=None, status="stopped", detail="")
+
+
+def restart_bot():
+    stop_bot()
+    return start_bot()
+
+
+def _bot_thread(token):
+    import discord
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    client = None
+    try:
+        client = _build_bot()
+        _bot.update(loop=loop, client=client)
+        loop.run_until_complete(client.start(token))
+        _bot.update(status="stopped", detail="")
+    except discord.LoginFailure:
+        _bot.update(status="error", detail="Discord rejected the bot token (reset it in the Developer Portal)")
+        add_log("ERROR", "Discord bot: invalid token")
+    except Exception as e:
+        _bot.update(status="error", detail=str(e)[:300])
+        add_log("ERROR", f"Discord bot stopped: {e}")
+    finally:
+        try:
+            if client is not None and not client.is_closed():
+                loop.run_until_complete(client.close())
+        except Exception:
+            pass
+        loop.close()
+        _bot.update(loop=None, client=None)
+
+
+def _resolve_site(cfg, value):
+    urls = cfg.get("urls", [])
+    v = str(value or "").strip()
+    if not v:
+        return None
+    if v.isdigit() and int(v) < len(urls):
+        return urls[int(v)]
+    vl = v.lower()
+    for u in urls:
+        if u == v or nickname_for(cfg, u).lower() == vl:
+            return u
+    for u in urls:
+        if vl in nickname_for(cfg, u).lower() or vl in u.lower():
+            return u
+    return None
+
+
+def _build_bot():
+    import discord
+    from discord import app_commands
+
+    client = discord.Client(intents=discord.Intents.default())
+    tree = app_commands.CommandTree(client)
+
+    def allowed(inter):
+        cfg = load_config()
+        gid = (cfg.get("discord_bot_guild_id") or "").strip()
+        if gid and str(inter.guild_id) != gid:
+            return False
+        rid = (cfg.get("discord_bot_role_id") or "").strip()
+        if rid:
+            roles = getattr(inter.user, "roles", None) or []
+            if not any(str(r.id) == rid for r in roles):
+                return False
+        return True
+
+    async def deny(inter):
+        await inter.response.send_message("⛔ You're not allowed to control webmon.", ephemeral=True)
+
+    async def site_ac(inter, current):
+        cfg = load_config()
+        paused = set(cfg.get("paused_urls", []))
+        cur = (current or "").lower()
+        out = []
+        for i, u in enumerate(cfg.get("urls", [])):
+            nm = nickname_for(cfg, u)
+            if not cur or cur in nm.lower() or cur in u.lower():
+                out.append(app_commands.Choice(name=_trim(("⏸️ " if u in paused else "") + nm, 100), value=str(i)))
+        return out[:25]
+
+    async def kw_ac(inter, current):
+        cur = (current or "").lower()
+        return [app_commands.Choice(name=_trim(k, 100), value=_trim(k, 100))
+                for k in load_config().get("keywords", []) if cur in k.lower()][:25]
+
+    def emb(d):
+        return discord.Embed.from_dict(d)
+
+    # ── Commands ──
+    @tree.command(name="status", description="Status of every monitored site")
+    async def status_cmd(inter: discord.Interaction):
+        if not allowed(inter):
+            return await deny(inter)
+        await inter.response.send_message(embed=emb(build_status_embed(load_config(), load_state())))
+
+    @tree.command(name="check", description="Run a check now (one site, or every active site)")
+    @app_commands.describe(site="Site to check (leave empty for all)")
+    @app_commands.autocomplete(site=site_ac)
+    async def check_cmd(inter: discord.Interaction, site: Optional[str] = None):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        url = _resolve_site(cfg, site) if site else None
+        if site and not url:
+            return await inter.response.send_message("Unknown site.", ephemeral=True)
+        start_manual_check([url] if url else None, source=f"Discord /check by {inter.user}")
+        what = f"**{nickname_for(cfg, url)}**" if url else "every active site"
+        await inter.response.send_message(f"⟳ Checking {what} now. Alerts will post as usual if anything changed.")
+
+    @tree.command(name="pause", description="Pause a site")
+    @app_commands.autocomplete(site=site_ac)
+    async def pause_cmd(inter: discord.Interaction, site: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        url = _resolve_site(cfg, site)
+        if not url:
+            return await inter.response.send_message("Unknown site.", ephemeral=True)
+        set_paused(url, True)
+        await inter.response.send_message(f"⏸️ Paused **{nickname_for(cfg, url)}**")
+        _in_background(dc_update_status_board, load_config(), load_state())
+
+    @tree.command(name="resume", description="Resume a paused site")
+    @app_commands.autocomplete(site=site_ac)
+    async def resume_cmd(inter: discord.Interaction, site: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        url = _resolve_site(cfg, site)
+        if not url:
+            return await inter.response.send_message("Unknown site.", ephemeral=True)
+        set_paused(url, False)
+        await inter.response.send_message(f"▶️ Resumed **{nickname_for(cfg, url)}**")
+        _in_background(dc_update_status_board, load_config(), load_state())
+
+    @tree.command(name="priority", description="Turn priority on/off for a site (every change escalates)")
+    @app_commands.autocomplete(site=site_ac)
+    @app_commands.choices(state=[app_commands.Choice(name="on", value="on"),
+                                 app_commands.Choice(name="off", value="off")])
+    async def priority_cmd(inter: discord.Interaction, site: str, state: app_commands.Choice[str]):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        url = _resolve_site(cfg, site)
+        if not url:
+            return await inter.response.send_message("Unknown site.", ephemeral=True)
+        on = set_priority(url, state.value == "on")
+        await inter.response.send_message(
+            f"🚨 Priority **ON** for **{nickname_for(cfg, url)}**: every change now escalates"
+            if on else f"Priority off for **{nickname_for(cfg, url)}**")
+
+    @tree.command(name="screenshot", description="Latest screenshot of a site")
+    @app_commands.autocomplete(site=site_ac)
+    async def screenshot_cmd(inter: discord.Interaction, site: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        url = _resolve_site(cfg, site)
+        if not url:
+            return await inter.response.send_message("Unknown site.", ephemeral=True)
+        await inter.response.defer(thinking=True)
+        files, ref = await asyncio.to_thread(_dc_screenshot_files, cfg, url, False)
+        if not files:
+            return await inter.followup.send("No screenshot yet. Run a check first.")
+        s = load_state().get(url, {})
+        e = {"title": f"📸 {_trim(nickname_for(cfg, url), 240)}", "color": DC_BLUE,
+             "description": f"Captured at last check {_rel(s.get('last_checked'))}",
+             "image": {"url": ref}, "footer": _footer()}
+        await inter.followup.send(embed=emb(e),
+                                  files=[discord.File(io.BytesIO(b), filename=n) for n, b, _ in files])
+
+    @tree.command(name="changes", description="Latest change recorded for a site")
+    @app_commands.autocomplete(site=site_ac)
+    async def changes_cmd(inter: discord.Interaction, site: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        url = _resolve_site(cfg, site)
+        if not url:
+            return await inter.response.send_message("Unknown site.", ephemeral=True)
+        s = load_state().get(url, {})
+        if not s.get("last_diff"):
+            return await inter.response.send_message(f"No changes recorded for **{nickname_for(cfg, url)}** yet.")
+        embeds, overflow = build_change_embeds(cfg, url, s["last_diff"], s.get("last_changed"), s.get("history"))
+        kwargs = {"embeds": [emb(e) for e in embeds]}
+        if overflow:
+            kwargs["file"] = discord.File(io.BytesIO(overflow.encode("utf-8")), filename="changes.txt")
+        await inter.response.send_message(**kwargs)
+
+    @tree.command(name="digest", description="Summary of the last 24 hours")
+    async def digest_cmd(inter: discord.Interaction):
+        if not allowed(inter):
+            return await deny(inter)
+        await inter.response.send_message(embed=emb(build_digest_embed(load_config(), load_state())))
+
+    @tree.command(name="monitor", description="Start or stop scheduled monitoring")
+    @app_commands.choices(action=[app_commands.Choice(name="start", value="start"),
+                                  app_commands.Choice(name="stop", value="stop")])
+    async def monitor_cmd(inter: discord.Interaction, action: app_commands.Choice[str]):
+        if not allowed(inter):
+            return await deny(inter)
+        src = f"Discord /monitor by {inter.user}"
+        if action.value == "start":
+            changed = start_monitor(src)
+            msg = "▶️ Monitoring started" if changed else "Monitoring was already running"
+        else:
+            changed = stop_monitor(src)
+            msg = "⏹️ Monitoring stopped" if changed else "Monitoring was already stopped"
+        await inter.response.send_message(msg)
+
+    kw = app_commands.Group(name="keyword", description="Manage keyword watch")
+
+    @kw.command(name="add", description="Watch for a company name or domain")
+    async def kw_add(inter: discord.Interaction, keyword: str):
+        if not allowed(inter):
+            return await deny(inter)
+        keyword = keyword.strip()
+        cfg = load_config()
+        kws = cfg.get("keywords", [])
+        if any(k.lower() == keyword.lower() for k in kws):
+            return await inter.response.send_message("Already watching that.", ephemeral=True)
+        kws.append(keyword)
+        cfg["keywords"] = kws
+        save_config(cfg)
+        add_log("INFO", f"Keyword added from Discord: {keyword}")
+        note = "" if cfg.get("keyword_alerts_enabled") else "\n⚠️ Keyword watch is turned off in webmon."
+        await inter.response.send_message(f"🔎 Now watching **{_md(keyword)}**{note}")
+
+    @kw.command(name="remove", description="Stop watching a keyword")
+    @app_commands.autocomplete(keyword=kw_ac)
+    async def kw_remove(inter: discord.Interaction, keyword: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        kws = cfg.get("keywords", [])
+        keep = [k for k in kws if k.lower() != keyword.strip().lower()]
+        if len(keep) == len(kws):
+            return await inter.response.send_message("Not watching that.", ephemeral=True)
+        cfg["keywords"] = keep
+        save_config(cfg)
+        add_log("INFO", f"Keyword removed from Discord: {keyword}")
+        await inter.response.send_message(f"🗑️ Stopped watching **{_md(keyword)}**")
+
+    @kw.command(name="list", description="Show watched keywords")
+    async def kw_list(inter: discord.Interaction):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        kws = cfg.get("keywords", [])
+        state = load_state()
+        lines = []
+        for k in kws:
+            fired = [nickname_for(cfg, u) for u, s in state.items()
+                     if any(f.lower() == k.lower() for f in (s or {}).get("keywords_fired", []))]
+            lines.append(f"• **{_md(k)}**" + (f" (fired on {_md(', '.join(fired))})" if fired else ""))
+        e = {"title": "🔎 Keyword watch", "color": DC_RED if cfg.get("keyword_alerts_enabled") else DC_GREY,
+             "description": _trim("\n".join(lines) or "No keywords yet. Add one with /keyword add.", 4000),
+             "footer": {"text": "Watch is ON" if cfg.get("keyword_alerts_enabled") else "Watch is OFF in webmon"}}
+        await inter.response.send_message(embed=emb(e))
+
+    tree.add_command(kw)
+
+    @tree.error
+    async def on_tree_error(inter, error):
+        add_log("ERROR", f"Discord command error: {error}")
+        try:
+            if inter.response.is_done():
+                await inter.followup.send(f"⚠️ {error}", ephemeral=True)
+            else:
+                await inter.response.send_message(f"⚠️ {error}", ephemeral=True)
+        except Exception:
+            pass
+
+    # ── 1.7: alert buttons + deadline commands ──
+    def _url_by_hash(h):
+        for u in load_config().get("urls", []):
+            if url_to_filename(u)[:12] == h:
+                return u
+        return None
+
+    def _due_text(d):
+        return f"<t:{d['due']}:F> (<t:{d['due']}:R>)"
+
+    def _tracking_msg(user, d):
+        return (f"⏰ {user.mention} is tracking **{_md(_trim(d['victim'], 80))}** on **{_md(d['site'])}**: "
+                f"deadline {_due_text(d)}. Reminders at 24h, 1h and when it passes.")
+
+    class DueModal(discord.ui.Modal, title="Publication deadline"):
+        when = discord.ui.TextInput(label="Deadline (UTC)", placeholder="2026-12-05 03:55   or   2d 4h",
+                                    max_length=40)
+
+        def __init__(self, ekey):
+            super().__init__()
+            self.ekey = ekey
+
+        async def on_submit(self, inter2: discord.Interaction):
+            ent = get_entry(self.ekey)
+            due = parse_user_due(str(self.when.value))
+            if not ent or not due:
+                return await inter2.response.send_message(
+                    "Couldn't read that. Try `2026-12-05 03:55` (UTC) or `2d 4h`.", ephemeral=True)
+            d, _ = add_deadline(ent["url"], ent["block"], due, added_by=str(inter2.user), seen_iso=ent.get("ts"))
+            await inter2.response.send_message(_tracking_msg(inter2.user, d))
+
+    @client.event
+    async def on_interaction(inter: discord.Interaction):
+        if inter.type != discord.InteractionType.component:
+            return
+        cid = (inter.data or {}).get("custom_id", "") or ""
+        if not cid.startswith("wm:"):
+            return
+        if not allowed(inter):
+            return await deny(inter)
+        act, _, arg = cid[3:].partition(":")
+        try:
+            if act == "t":
+                ent = get_entry(arg)
+                if not ent:
+                    return await inter.response.send_message("webmon no longer has this entry.", ephemeral=True)
+                d = find_deadline(arg)
+                if d:
+                    return await inter.response.send_message(f"Already tracking: deadline {_due_text(d)}", ephemeral=True)
+                d, need = add_deadline(ent["url"], ent["block"], None, added_by=str(inter.user), seen_iso=ent.get("ts"))
+                if need:
+                    return await inter.response.send_modal(DueModal(arg))
+                await inter.response.send_message(_tracking_msg(inter.user, d))
+            elif act == "r":
+                view = discord.ui.View.from_message(inter.message)
+                for item in view.children:
+                    if (getattr(item, "custom_id", None) or "").startswith("wm:r"):
+                        item.disabled = True
+                        item.label = "Reviewed"
+                content = ((inter.message.content or "")
+                           + f"\n✅ Reviewed by **{_md(inter.user.display_name)}** <t:{_now_epoch()}:R>")
+                await inter.response.edit_message(content=content[:2000], view=view)
+                add_log("INFO", f"Alert marked reviewed in Discord by {inter.user}")
+            elif act == "p":
+                url = _url_by_hash(arg)
+                if not url:
+                    return await inter.response.send_message("That site isn't in webmon any more.", ephemeral=True)
+                set_paused(url, True)
+                await inter.response.send_message(f"⏸️ {inter.user.mention} paused **{_md(nickname_for(load_config(), url))}**")
+                _in_background(dc_update_status_board, load_config(), load_state())
+            elif act == "c":
+                url = _url_by_hash(arg)
+                if not url:
+                    return await inter.response.send_message("That site isn't in webmon any more.", ephemeral=True)
+                start_manual_check([url], source=f"Discord button by {inter.user}")
+                await inter.response.send_message(f"⟳ Checking **{_md(nickname_for(load_config(), url))}** now.", ephemeral=True)
+            elif act == "u":
+                remove_deadline(arg, by=str(inter.user))
+                await inter.response.send_message(f"🗑️ {inter.user.mention} stopped tracking this deadline.")
+        except Exception as e:
+            add_log("ERROR", f"Discord button '{act}' failed: {e}")
+            try:
+                if not inter.response.is_done():
+                    await inter.response.send_message(f"⚠️ {e}", ephemeral=True)
+            except Exception:
+                pass
+
+    async def entry_ac(inter, current):
+        cur = (current or "").lower()
+        with _dl_lock:
+            ents = _dl_load()["entries"]
+        cfg = load_config()
+        rows = sorted(ents.items(), key=lambda kv: kv[1].get("ts", ""), reverse=True)
+        out = []
+        for k, e in rows:
+            label = f"{nickname_for(cfg, e['url'])}: {e['block']}"
+            if not cur or cur in label.lower():
+                out.append(app_commands.Choice(name=_trim(label, 100), value=k))
+            if len(out) >= 25:
+                break
+        return out
+
+    async def deadline_ac(inter, current):
+        cur = (current or "").lower()
+        return [app_commands.Choice(name=_trim(f"{d['site']}: {d['victim']}", 100), value=d["key"])
+                for d in list_deadlines(include_done=False)
+                if not cur or cur in (d["site"] + " " + d["victim"]).lower()][:25]
+
+    @tree.command(name="track", description="Track a victim's publication deadline (reminders at 24h, 1h, passed)")
+    @app_commands.describe(entry="A recent new entry (start typing the victim)",
+                           deadline="Only if webmon can't read it: 2026-12-05 03:55 (UTC) or 2d 4h")
+    @app_commands.autocomplete(entry=entry_ac)
+    async def track_cmd(inter: discord.Interaction, entry: str, deadline: Optional[str] = None):
+        if not allowed(inter):
+            return await deny(inter)
+        ent = get_entry(entry)
+        if not ent:
+            return await inter.response.send_message("Pick an entry from the list.", ephemeral=True)
+        due = parse_user_due(deadline) if deadline else None
+        if deadline and not due:
+            return await inter.response.send_message("Couldn't read that deadline.", ephemeral=True)
+        d, need = add_deadline(ent["url"], ent["block"], due, added_by=str(inter.user), seen_iso=ent.get("ts"))
+        if need:
+            return await inter.response.send_modal(DueModal(entry))
+        await inter.response.send_message(_tracking_msg(inter.user, d))
+
+    @tree.command(name="untrack", description="Stop tracking a deadline")
+    @app_commands.autocomplete(deadline=deadline_ac)
+    async def untrack_cmd(inter: discord.Interaction, deadline: str):
+        if not allowed(inter):
+            return await deny(inter)
+        remove_deadline(deadline, by=str(inter.user))
+        await inter.response.send_message("🗑️ Stopped tracking that deadline.")
+
+    @tree.command(name="deadlines", description="Tracked publication deadlines")
+    async def deadlines_cmd(inter: discord.Interaction):
+        if not allowed(inter):
+            return await deny(inter)
+        dls = list_deadlines(include_done=False)
+        lines = [f"⏰ <t:{d['due']}:R> · **{_md(_trim(d['victim'], 70))}** · {_md(d['site'])}" for d in dls]
+        e = {"title": "⏰ Tracked deadlines", "color": DC_AMBER if dls else DC_GREY,
+             "description": _trim("\n".join(lines) or "Nothing tracked. Press ⏰ on a new entry, or use /track.", 4000),
+             "footer": _footer()}
+        await inter.response.send_message(embed=emb(e))
+
+    # ── 1.7: ransomware.live + history search ──
+    @tree.command(name="search", description="Search webmon history and ransomware.live for a victim name or domain")
+    @app_commands.describe(query="Company name or domain")
+    async def search_cmd(inter: discord.Interaction, query: str):
+        if not allowed(inter):
+            return await deny(inter)
+        await inter.response.defer(thinking=True)
+        cfg, state = load_config(), load_state()
+        q = query.strip().lower()
+        local = []
+        for u, s_ in state.items():
+            for h in (s_ or {}).get("history") or []:
+                for b in h.get("added") or []:
+                    if q in b.lower():
+                        local.append(f"🆕 **{_md(_trim(b, 90))}** · {_md(nickname_for(cfg, u))} · {str(h.get('ts', ''))[:10]}")
+                for b in h.get("removed") or []:
+                    if q in b.lower():
+                        local.append(f"🗑️ ~~{_md(_trim(b, 90))}~~ · {_md(nickname_for(cfg, u))} · removed {str(h.get('ts', ''))[:10]}")
+        desc = ["**In webmon**"] + (local[:10] or ["Nothing in your sites' history."])
+        if rl_enabled(cfg):
+            found, err = await asyncio.to_thread(rl_search, cfg, query.strip(), 10)
+            desc += ["", "**On ransomware.live**"]
+            desc += ([rl_victim_line(v) for v in found] if found else [err or "No claims found."])
+        e = {"title": _trim(f"🔎 {query}", 256), "description": _trim("\n".join(desc), 4000),
+             "color": DC_RED if local else DC_BLUE, "footer": _footer()}
+        await inter.followup.send(embed=emb(e))
+
+    @tree.command(name="group", description="A ransomware group's profile from ransomware.live")
+    @app_commands.describe(name="Group name, e.g. akira, qilin, lockbit3")
+    async def group_cmd(inter: discord.Interaction, name: str):
+        if not allowed(inter):
+            return await deny(inter)
+        cfg = load_config()
+        if not rl_enabled(cfg):
+            return await inter.response.send_message("Set up ransomware.live under ⚙ in webmon first.", ephemeral=True)
+        await inter.response.defer(thinking=True)
+        g, err = await asyncio.to_thread(rl_group, cfg, name)
+        if not g:
+            return await inter.followup.send(f"⚠️ {err or 'Not found'}")
+        recent, _ = await asyncio.to_thread(lambda: rl_get(cfg, "/victims/", {"group": name.strip().lower()}))
+        recent = sorted(_rl_list(recent), key=lambda v: str(_v(v, "discovered")), reverse=True)[:5]
+        locs = g.get("locations") or []
+        sites = []
+        for l in locs[:8]:
+            if isinstance(l, dict):
+                fq = l.get("fqdn") or l.get("slug") or ""
+                up = l.get("available")
+                sites.append(f"{'🟢' if up else '🔴' if up is False else '⚪'} `{_trim(fq, 70)}`")
+        fields = [
+            {"name": "Victims", "value": str(g.get("victims") if not isinstance(g.get("victims"), list) else len(g["victims"])) or "-", "inline": True},
+            {"name": "First seen", "value": str(g.get("firstseen") or "-")[:10], "inline": True},
+            {"name": "Last seen", "value": str(g.get("lastseen") or "-")[:10], "inline": True},
+        ]
+        if sites:
+            fields.append({"name": "Leak sites", "value": _trim("\n".join(sites), 1024)})
+        if recent:
+            fields.append({"name": "Latest victims", "value": _trim("\n".join(rl_victim_line(v) for v in recent), 1024)})
+        e = {"title": _trim(f"🏴 {g.get('name') or g.get('group') or name}", 256),
+             "description": _trim(_md(re.sub(r"<[^>]+>", "", str(g.get("description") or ""))), 1500),
+             "url": f"https://www.ransomware.live/group/{requests.utils.quote(name.strip().lower())}",
+             "color": DC_PURPLE, "fields": fields, "footer": {"text": "Source: ransomware.live"}}
+        await inter.followup.send(embed=emb(e))
+
+    async def setup_hook():
+        gid = (load_config().get("discord_bot_guild_id") or "").strip()
+        if gid.isdigit():
+            guild = discord.Object(id=int(gid))
+            tree.copy_global_to(guild=guild)
+            await tree.sync(guild=guild)      # instant in your server
+        else:
+            await tree.sync()                 # global: can take up to an hour to appear
+
+    client.setup_hook = setup_hook
+
+    @client.event
+    async def on_ready():
+        _bot.update(status="online", detail=f"Online as {client.user}")
+        add_log("INFO", f"Discord bot online as {client.user}")
+
+    return client
 
 
 # ─────────────────────────────────────────────
@@ -1822,6 +4069,7 @@ body::after {
     padding: 10px 20px; border: 1px solid var(--border); border-radius: 4px;
     font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; letter-spacing: 2px;
     text-transform: uppercase; cursor: pointer; transition: all 0.2s; outline: none; white-space: nowrap;
+    background: transparent;   /* 1.6: no browser-grey default on plain buttons (e.g. the update check) */
 }
 .btn-green { background: var(--green-dim); color: var(--green); border-color: var(--green); }
 .btn-green:hover { background: var(--green); color: var(--bg); }
@@ -1951,6 +4199,40 @@ body::after {
     display: none; align-items: center; justify-content: center; padding: 30px;
 }
 .modal-overlay.open { display: flex; }
+/* 1.7: deadlines */
+.dl-item { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--border); }
+.dl-item:last-child { border-bottom: none; }
+.dl-left { font-size: 15px; font-weight: 700; color: var(--yellow); min-width: 128px; font-variant-numeric: tabular-nums; }
+.dl-item.soon .dl-left { color: var(--red); }
+.dl-item.done { opacity: .5; }
+.dl-item.done .dl-left { color: var(--text-dim); }
+.dl-info { flex: 1; min-width: 0; }
+.dl-victim { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-meta { font-size: 10px; color: var(--text-dim); letter-spacing: 1px; margin-top: 3px; }
+.dl-empty { font-size: 11px; color: var(--text-dim); padding: 12px 0; letter-spacing: .5px; }
+.diff-line.diff-add { display: flex; gap: 8px; align-items: flex-start; }
+.diff-line .dl-txt { flex: 1; }
+.track-btn { background: none; border: 1px solid #ffaa0066; color: var(--yellow); border-radius: 3px; cursor: pointer;
+    font-size: 12px; padding: 1px 6px; line-height: 1.5; flex-shrink: 0; opacity: .55; }
+.track-btn:hover { opacity: 1; background: var(--yellow-dim); }
+.track-btn.on { opacity: 1; background: var(--yellow); color: var(--bg); border-color: var(--yellow); }
+/* 1.6.1: settings popup */
+.btn-gear { font-size: 16px; padding: 7px 13px; letter-spacing: 0; }
+.settings-modal { height: 88vh; }
+.set-tabs { display: flex; gap: 2px; padding: 0 12px; background: var(--bg3); border-bottom: 1px solid var(--border);
+    overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
+.set-tabs::-webkit-scrollbar { display: none; }
+.set-tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); cursor: pointer;
+    font-family: 'JetBrains Mono', monospace; font-size: 10px; font-weight: 600; letter-spacing: 2px;
+    text-transform: uppercase; padding: 12px 12px 10px; white-space: nowrap; display: flex; align-items: center; gap: 7px; }
+.set-tab:hover { color: var(--text); }
+.set-tab.active { color: var(--green); border-bottom-color: var(--green); }
+.set-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border); flex-shrink: 0; }
+.set-dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
+.set-body { flex: 1; padding: 16px; }
+.set-pane { display: none; }
+.set-pane.active { display: block; }
+.set-pane > .card { border-color: var(--border); }
 .modal {
     background: var(--bg2); border: 1px solid var(--green); border-radius: 6px;
     width: 100%; max-width: 900px; max-height: 88vh; display: flex; flex-direction: column;
@@ -1983,8 +4265,45 @@ body::after {
 
 .controls { display: flex; gap: 10px; align-items: center; }
 
+/* 1.6: Discord cards */
+:root { --discord: #5865f2; --discord-dim: #5865f233; }
+.card.discord-card { border-color: #5865f266; }
+.sub { font-size: 10px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase; color: #aab2ff;
+    margin: 22px 0 12px; padding-bottom: 6px; border-bottom: 1px dashed var(--border); }
+.sub:first-child { margin-top: 0; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.form-hint { font-size: 10px; color: var(--text-dim); margin-top: 5px; line-height: 1.5; letter-spacing: .3px; }
+.form-textarea { width: 100%; min-height: 120px; resize: vertical; padding: 10px 14px; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 4px; color: var(--text); outline: none;
+    font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.6; }
+.form-textarea:focus { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-dim); }
+.form-input.good { border-color: #00ff8866; }
+.form-input.bad { border-color: var(--red); }
+.toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; }
+.toggle { display: flex; gap: 12px; align-items: flex-start; padding: 11px 12px; cursor: pointer;
+    border: 1px solid var(--border); border-radius: 4px; background: var(--bg); transition: border-color .15s; }
+.toggle:hover { border-color: #5865f2aa; }
+.toggle input[type=checkbox] { margin-top: 2px; accent-color: var(--green); width: 15px; height: 15px; flex-shrink: 0; }
+.toggle-title { font-size: 12px; font-weight: 600; color: var(--text); }
+.toggle-hint { font-size: 10px; color: var(--text-dim); margin-top: 3px; line-height: 1.5; }
+.toggle input[type=number] { width: 58px; padding: 3px 6px; margin: 0 3px; font-size: 11px; background: var(--bg2);
+    color: var(--text); border: 1px solid var(--border); border-radius: 3px; font-family: inherit; }
+.btn-discord { background: var(--discord-dim); color: #c4caff; border-color: var(--discord); }
+.btn-discord:hover { background: var(--discord); color: #fff; }
+.btn-ghost { color: var(--text-dim); border-color: var(--border); background: none; }
+.btn-ghost:hover { color: var(--text); border-color: var(--text-dim); }
+a.btn { text-decoration: none; display: inline-block; text-align: center; }
+.btn.disabled { opacity: .35; pointer-events: none; }
+.btn-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+.callout { font-size: 11px; line-height: 1.7; color: var(--text-dim); background: var(--bg); border: 1px solid var(--border);
+    border-left: 3px solid var(--discord); border-radius: 4px; padding: 10px 14px; margin-bottom: 16px; }
+.callout code { color: #c4caff; }
+.url-status.online { background: var(--green-dim); color: var(--green); }
+.url-status.starting { background: var(--blue-dim); color: var(--blue); }
+.url-status.stopped, .url-status.missing { background: var(--bg3); color: var(--text-dim); }
+
 @media (max-width: 768px) {
-    .grid { grid-template-columns: 1fr; }
+    .grid, .two-col { grid-template-columns: 1fr; }
     .header { flex-direction: column; gap: 16px; }
 }
 
@@ -2015,6 +4334,15 @@ body::after {
     .url-actions { width: 100%; justify-content: flex-end; }
     .url-actions .btn { height: 40px; width: 40px; }
     .uptime { width: 100%; }
+    .dl-item { flex-wrap: wrap; }
+    .dl-left { min-width: 0; width: 100%; }
+    .btn-check .btn-lbl { display: none; }
+    .controls .btn { padding: 8px 12px; }
+    .btn-gear { font-size: 13px; padding: 8px 12px; }
+    #settingsModal { padding: 0; }
+    .settings-modal { height: 100%; max-height: 100dvh; max-width: none; border-radius: 0; border: none; }
+    .set-tab { padding: 14px 12px 12px; }
+    .set-body { padding: 10px; }
     .drag-handle { font-size: 20px; padding: 6px; }
     .url-text { font-size: 11px; }
     .url-meta { line-height: 1.9; }
@@ -2043,7 +4371,7 @@ body::after {
             <!--ENV_BADGE-->
             <span class="ver" id="verText"></span>
             <button id="updateBtn" class="btn btn-sm btn-green" style="display:none;" onclick="applyUpdate()">UPDATE</button>
-            <button id="checkUpdBtn" class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="checkUpdateNow()" title="Check GitHub for updates now">⟳</button>
+            <button id="checkUpdBtn" class="btn btn-sm btn-ghost" onclick="checkUpdateNow()" title="Check GitHub for updates now">⟳</button>
         </div>
         <div class="controls">
             <div id="torBadge" class="status-badge stopped" style="cursor:pointer;" onclick="startTor()" title="Click to restart Tor">
@@ -2053,6 +4381,8 @@ body::after {
                 <div class="status-dot"></div><span id="statusText">STOPPED</span>
             </div>
             <button id="toggleBtn" class="btn btn-green" onclick="toggleMonitor()">START</button>
+            <button class="btn btn-blue btn-check" onclick="checkNow()" title="Check every active site now" aria-label="Check now">⟳<span class="btn-lbl"> CHECK</span></button>
+            <button class="btn btn-ghost btn-gear" onclick="openSettings()" title="Settings" aria-label="Settings">⚙</button>
         </div>
     </div>
 
@@ -2078,6 +4408,17 @@ body::after {
         </div>
 
         <!-- URLs Card -->
+        <!-- Deadlines (1.7) -->
+        <div class="card grid-full" id="deadlinesCard">
+            <div class="card-header">
+                <span class="card-title">› ⏰ Deadlines</span>
+                <span class="card-title" id="dlCount" style="color:var(--yellow);"></span>
+            </div>
+            <div class="card-body" style="padding:6px 18px;">
+                <ul class="url-list" id="dlList"></ul>
+            </div>
+        </div>
+
         <div class="card grid-full">
             <div class="card-header">
                 <span class="card-title">› Monitored Sites <span style="color:var(--text-dim);font-size:10px;letter-spacing:1px;text-transform:none;">drag ⋮⋮ to reorder</span></span>
@@ -2099,8 +4440,41 @@ body::after {
             </div>
         </div>
 
+        <!-- Log Card -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <span class="card-title">› Live Log</span>
+                <button class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="clearLog()">CLEAR</button>
+            </div>
+            <div class="card-body" style="padding:0;">
+                <div class="log-container" id="logContainer">
+                    <div class="empty-state"><div class="icon">▸</div>Waiting for events…</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Settings popup (1.6.1) -->
+<div class="modal-overlay" id="settingsModal" onclick="if(event.target===this)closeSettings()">
+    <div class="modal settings-modal" role="dialog" aria-label="Settings">
+        <div class="modal-header">
+            <span class="modal-title">⚙ SETTINGS</span>
+            <button class="modal-close" onclick="closeSettings()" aria-label="Close settings">✕</button>
+        </div>
+        <div class="set-tabs" id="setTabs">
+            <button class="set-tab" data-pane="general" onclick="showPane('general')">General</button>
+            <button class="set-tab" data-pane="telegram" onclick="showPane('telegram')"><span class="set-dot" data-flag="telegram_enabled"></span>Telegram</button>
+            <button class="set-tab" data-pane="keywords" onclick="showPane('keywords')"><span class="set-dot" data-flag="keyword_alerts_enabled"></span>Keywords</button>
+            <button class="set-tab" data-pane="ha" onclick="showPane('ha')"><span class="set-dot" data-flag="ha_webhook_enabled"></span>Home Assistant</button>
+            <button class="set-tab" data-pane="discord" onclick="showPane('discord')"><span class="set-dot" data-flag="discord_enabled"></span>Discord</button>
+            <button class="set-tab" data-pane="bot" onclick="showPane('bot')"><span class="set-dot" data-flag="discord_bot_enabled"></span>Discord Bot</button>
+            <button class="set-tab" data-pane="rlive" onclick="showPane('rlive')"><span class="set-dot" data-flag="rlive_enabled"></span>ransomware.live</button>
+        </div>
+        <div class="modal-body set-body">
+            <div class="set-pane" data-pane="general">
         <!-- Frequency Card -->
-        <div class="card card-fill">
+        <div class="card">
             <div class="card-header"><span class="card-title">› Check Frequency</span></div>
             <div class="card-body">
                 <div class="form-group">
@@ -2124,9 +4498,10 @@ body::after {
                 <button class="btn btn-blue btn-sm" onclick="checkNow()" style="width:100%;">⟳ CHECK NOW</button>
             </div>
         </div>
-
+            </div>
+            <div class="set-pane" data-pane="telegram">
         <!-- Telegram Card -->
-        <div class="card card-fill">
+        <div class="card">
             <div class="card-header">
                 <span class="card-title">› Telegram Alerts</span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -2146,9 +4521,10 @@ body::after {
                 <button class="btn btn-yellow btn-sm" onclick="testTelegram()" style="width:100%;">⚡ SEND TEST MESSAGE</button>
             </div>
         </div>
-
+            </div>
+            <div class="set-pane" data-pane="keywords">
         <!-- Keyword Watch Card -->
-        <div class="card card-fill">
+        <div class="card">
             <div class="card-header">
                 <span class="card-title" style="cursor:help;" title="Keyword matches are always priority alerts: sent to the keyword channel and to Home Assistant, once per keyword per site.">› 🚨 Keyword Watch <span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid var(--text-dim);border-radius:50%;font-size:9px;letter-spacing:0;margin-left:6px;">i</span></span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -2174,9 +4550,10 @@ body::after {
                 <button class="btn btn-yellow btn-sm" onclick="testKeywordChat()" style="width:100%;margin-top:14px;">⚡ TEST KEYWORD CHANNEL</button>
             </div>
         </div>
-
+            </div>
+            <div class="set-pane" data-pane="ha">
         <!-- Wake-Me-Up Card (1.5.1: own card in the 2x2 grid) -->
-        <div class="card card-fill">
+        <div class="card">
             <div class="card-header">
                 <span class="card-title">› 💡 Wake-Me-Up (Home Assistant)</span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -2193,17 +4570,169 @@ body::after {
                 <button class="btn btn-sm" style="width:100%;color:var(--purple);border-color:var(--purple);background:#aa66ff22;" onclick="testHaWebhook()">💡 TEST HA WEBHOOK</button>
             </div>
         </div>
-
-        <!-- Log Card -->
-        <div class="card grid-full">
-            <div class="card-header">
-                <span class="card-title">› Live Log</span>
-                <button class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="clearLog()">CLEAR</button>
             </div>
-            <div class="card-body" style="padding:0;">
-                <div class="log-container" id="logContainer">
-                    <div class="empty-state"><div class="icon">▸</div>Waiting for events…</div>
+            <div class="set-pane" data-pane="discord">
+        <!-- Discord webhooks -->
+        <div class="card discord-card" id="discordCard">
+            <div class="card-header">
+                <span class="card-title" style="color:#aab2ff;">› Discord Alerts</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-cfg="discord_enabled">
+                    <span class="card-title" style="color:var(--green);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <div class="callout">Only the <b>main webhook</b> is required. Every other webhook is optional and falls back to the main one. Get a URL in Discord: <code>channel ⚙ Edit Channel › Integrations › Webhooks › New Webhook › Copy Webhook URL</code>. Full walkthrough in <code>DISCORD_SETUP.md</code> in the install folder.</div>
+
+                <div class="sub">Webhooks</div>
+                <div class="two-col">
+                    <div class="form-group">
+                        <label class="form-label">Main webhook (change alerts) *</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_webhook_url" placeholder="https://discord.com/api/webhooks/…">
+                        <label class="toggle" style="margin-top:8px;padding:8px 10px;">
+                            <input type="checkbox" data-cfg="discord_forum_threads">
+                            <div><div class="toggle-title">Forum mode: one thread per site</div>
+                            <div class="toggle-hint">Tick this if the main webhook is in a Forum channel. Each threat actor gets its own running timeline.</div></div>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Keyword / priority / seizure webhook (loud)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_keyword_webhook_url" placeholder="optional, falls back to main">
+                        <label class="form-label" style="margin-top:12px;">Ping on keyword / priority / seizure</label>
+                        <input type="text" class="form-input" data-cfg="discord_keyword_mention" placeholder="role ID, or everyone / here">
+                        <div class="form-hint">Role ID: Server Settings › Roles › right-click role › Copy Role ID (needs Developer Mode on).</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Ops webhook (health, Tor, start/stop)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_ops_webhook_url" placeholder="optional, falls back to main">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Deadline reminders webhook</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_deadline_webhook_url" placeholder="optional, falls back to keyword, then main">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Status board webhook</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_status_webhook_url" placeholder="optional, falls back to ops, then main">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Display name</label>
+                        <input type="text" class="form-input" data-cfg="discord_username" placeholder="DKrypt webmon">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Avatar image URL</label>
+                        <input type="text" class="form-input" data-cfg="discord_avatar_url" placeholder="optional, https://…/logo.png">
+                    </div>
                 </div>
+
+                <div class="sub">What gets sent</div>
+                <div class="toggles">
+                    <label class="toggle"><input type="checkbox" data-cfg="seizure_detection">
+                        <div><div class="toggle-title">🚔 Seizure / takedown detection</div><div class="toggle-hint">Loud alert on Discord, Telegram and Home Assistant when a site starts showing law-enforcement seizure wording.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_screenshots">
+                        <div><div class="toggle-title">📸 Screenshot preview</div><div class="toggle-hint">Top of the page shown inside the alert (cropping needs Pillow).</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_attach_full_screenshot">
+                        <div><div class="toggle-title">🖼️ Attach full-page capture</div><div class="toggle-hint">Added when it fits under Discord's 10 MB upload cap.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_victim_cards">
+                        <div><div class="toggle-title">🃏 One card per new entry</div><div class="toggle-hint">Each new victim gets its own card. Cards that hit a keyword turn red.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_alert_removals">
+                        <div><div class="toggle-title">🗑️ Alert on removals</div><div class="toggle-hint">Amber alert when entries only disappear (paid, negotiating, pulled).</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_health_alerts">
+                        <div><div class="toggle-title">🔴 Site down / 🟢 back</div><div class="toggle-hint">After <input type="number" min="1" max="50" data-cfg="discord_health_threshold" data-type="number" onclick="event.stopPropagation()"> failed checks in a row, plus a recovery alert with downtime.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_tor_alerts">
+                        <div><div class="toggle-title">🧅 Tor down / back</div><div class="toggle-hint">Checked at the start of every cycle.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_monitor_state_alerts">
+                        <div><div class="toggle-title">▶️ Monitor started / stopped</div><div class="toggle-hint">Know when someone (or a crash) stops coverage.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_partial_load_notices">
+                        <div><div class="toggle-title">🌫️ Partial-load notices</div><div class="toggle-hint">Quiet note each time a half-loaded page is skipped. Can be noisy.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_status_board">
+                        <div><div class="toggle-title">📊 Live status board</div><div class="toggle-hint">One message edited after every check. Pin it in Discord.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_digest_enabled">
+                        <div><div class="toggle-title">🗞️ Daily digest</div><div class="toggle-hint">Sent at <input type="number" min="0" max="23" data-cfg="discord_digest_hour" data-type="number" onclick="event.stopPropagation()">:00 (server time): new victims per actor, 7-day trend, keyword hits.</div></div></label>
+                </div>
+
+                <div class="sub">Seizure phrases (one per line)</div>
+                <textarea class="form-textarea" data-cfg="seizure_phrases" data-type="lines" placeholder="this hidden site has been seized"></textarea>
+                <div class="form-hint">Case-insensitive. Checked before the "page didn't load fully" guard, because seizure banners are tiny pages.</div>
+
+                <div class="sub">Try it</div>
+                <div class="btn-wrap">
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('main')">✅ Test main</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('keyword')">✅ Test keyword ping</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('ops')">✅ Test ops</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/sample', 'Sample alert sent')">🧪 Send sample alert</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/statusboard', 'Status board updated')">📊 Post / refresh status board</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/digest', 'Digest sent')">🗞️ Send digest now</button>
+                    <button class="btn btn-ghost btn-sm" onclick="if(confirm('Forget saved forum threads and the status board message? Use this after moving webhooks to new channels.'))dcAction('/api/discord/reset', 'Reset')">↺ Reset threads</button>
+                </div>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="bot">
+        <!-- Discord bot -->
+        <div class="card discord-card">
+            <div class="card-header">
+                <span class="card-title" style="color:#aab2ff;">› Discord Bot (slash commands) <span id="botPill" class="url-status stopped" style="margin-left:10px;">stopped</span></span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-cfg="discord_bot_enabled">
+                    <span class="card-title" style="color:var(--green);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <label class="toggle" style="margin-bottom:14px;">
+                    <input type="checkbox" data-cfg="discord_bot_alerts">
+                    <div><div class="toggle-title">🔘 Bot posts alerts, with buttons</div>
+                    <div class="toggle-hint">While the bot is online it sends change and keyword alerts itself, with ⏰ Track deadline, ✅ Reviewed and ⏸ Pause site buttons. Webhooks take over if it's offline. After updating, click Invite bot again so it can post in forum threads.</div></div>
+                </label>
+                <div class="callout">Optional. Lets you run <code>/status</code> <code>/check</code> <code>/pause</code> <code>/resume</code> <code>/priority</code> <code>/track</code> <code>/deadlines</code> <code>/search</code> <code>/group</code> <code>/screenshot</code> <code>/changes</code> <code>/digest</code> <code>/monitor</code> <code>/keyword</code> from Discord. Needs <code>pip install discord.py</code>. <span id="botDetail"></span></div>
+                <div class="two-col">
+                    <div class="form-group">
+                        <label class="form-label">Bot token</label>
+                        <input type="password" class="form-input" data-cfg="discord_bot_token" placeholder="from Developer Portal › Bot › Reset Token">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Server ID</label>
+                        <input type="text" class="form-input" data-cfg="discord_bot_guild_id" placeholder="right-click server icon › Copy Server ID">
+                        <div class="form-hint">Commands appear instantly here and only work in this server.</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Allowed role ID (optional)</label>
+                        <input type="text" class="form-input" data-cfg="discord_bot_role_id" placeholder="only members with this role can use commands">
+                    </div>
+                    <div class="form-group" style="display:flex;align-items:flex-end;gap:8px;">
+                        <a id="botInvite" class="btn btn-discord btn-sm disabled" target="_blank" rel="noopener">➕ Invite bot to server</a>
+                        <button class="btn btn-green btn-sm" onclick="dcAction('/api/discord/bot/restart', 'Bot restarting').then(()=>setTimeout(loadBot,3000))">⟳ (Re)start bot</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="rlive">
+        <div class="card discord-card">
+            <div class="card-header">
+                <span class="card-title" style="color:#aab2ff;">› 🌐 ransomware.live</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-cfg="rlive_enabled">
+                    <span class="card-title" style="color:var(--green);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <div class="callout">Uses the free PRO API. Get a key at <code>my.ransomware.live</code>. ransomware.live tracks claims from every group, so webmon can search all of them, not just the sites you monitor. Their terms ask that commercial use is cleared with them first.</div>
+                <div class="form-group">
+                    <label class="form-label">API key</label>
+                    <input type="password" class="form-input" data-cfg="rlive_api_key" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+                </div>
+                <div class="toggles" style="margin-bottom:14px;">
+                    <label class="toggle"><input type="checkbox" data-cfg="rlive_enrich">
+                        <div><div class="toggle-title">🌐 Victim lookups on alerts</div><div class="toggle-hint">New-entry cards in Discord show what ransomware.live knows: other groups claiming the same victim, sector and country. Needs a domain in the entry.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="rlive_keyword_watch">
+                        <div><div class="toggle-title">🚨 Keyword watch across all groups</div><div class="toggle-hint">Every 30 min, your Keyword Watch list is checked against ransomware.live's newest claims, so you hear about a client even on a site you don't monitor. Uses the keyword channels and Home Assistant.</div></div></label>
+                </div>
+                <div class="btn-wrap">
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/rlive/test', 'Key works')">✅ Test key</button>
+                </div>
+                <div class="form-hint" style="margin-top:12px;">In Discord: <code>/search acme</code> looks through your sites' history and ransomware.live. <code>/group akira</code> shows a group's profile, leak sites and latest victims.</div>
+            </div>
+        </div>
             </div>
         </div>
     </div>
@@ -2262,6 +4791,8 @@ async function loadConfig() {
     renderGallery();
     renderKeywords();
     renderPrioritySummary();
+    populateSettings();
+    updateTabDots();
 
     document.getElementById('interval').value = CFG.interval_seconds || 1800;
     document.getElementById('textOnly').value = String(CFG.text_only !== false);
@@ -2577,6 +5108,80 @@ async function testTelegram() {
     if (data.ok) toast('Test message sent!'); else toast(data.error || 'Failed to send', 'error');
 }
 
+// ─── Discord (1.6) ───
+const HOOK_RE = /^https:\/\/((ptb|canary)\.)?discord(app)?\.com\/api\/(v\d+\/)?webhooks\/\d+\/[\w-]+\/?$/;
+// Any element with data-cfg="key" is saved on change (Discord card only).
+function readField(el) {
+    const t = el.dataset.type;
+    if (el.type === 'checkbox') return el.checked;
+    if (t === 'number') return parseInt(el.value || '0', 10);
+    if (t === 'bool') return el.value === 'true';
+    if (t === 'lines') return el.value.split('\n').map(s => s.trim()).filter(Boolean);
+    return el.value.trim();
+}
+
+function writeField(el, v) {
+    if (document.activeElement === el) return;   // don't clobber what you're typing
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (el.dataset.type === 'lines') el.value = (v || []).join('\n');
+    else if (el.dataset.type === 'bool') el.value = String(v !== false);
+    else el.value = (v === undefined || v === null) ? '' : v;
+    if (el.classList.contains('hook')) markHook(el);
+}
+
+function markHook(el) {
+    const v = el.value.trim();
+    el.classList.toggle('bad', !!v && !HOOK_RE.test(v));
+    el.classList.toggle('good', !!v && HOOK_RE.test(v));
+}
+
+async function saveField(el) {
+    const key = el.dataset.cfg;
+    const val = readField(el);
+    if (el.classList.contains('hook') && val && !HOOK_RE.test(val)) {
+        markHook(el);
+        toast("That isn't a Discord webhook URL (https://discord.com/api/webhooks/…)", 'error');
+        return;
+    }
+    await api('/api/config', 'POST', { [key]: val });
+    CFG[key] = val;
+    updateTabDots();
+    toast('Saved');
+    if (key.startsWith('discord_bot')) setTimeout(loadBot, 2500);
+}
+
+function bindSettings() {
+    document.querySelectorAll('[data-cfg]').forEach(el => {
+        el.addEventListener('change', () => saveField(el));
+        if (el.classList.contains('hook')) el.addEventListener('input', () => markHook(el));
+    });
+}
+
+function populateSettings() {
+    document.querySelectorAll('[data-cfg]').forEach(el => writeField(el, CFG[el.dataset.cfg]));
+}
+
+async function dcAction(path, okMsg, body) {
+    toast('Sending…');
+    const d = await api(path, 'POST', body || {});
+    if (d.ok) toast(d.detail || okMsg); else toast(d.error || 'Failed', 'error');
+    return d;
+}
+function dcTest(target) { return dcAction('/api/discord/test', 'Test sent', { target }); }
+
+async function loadBot() {
+    try {
+        const d = await api('/api/discord/bot');
+        const pill = document.getElementById('botPill');
+        pill.className = 'url-status ' + (d.status || 'stopped');
+        pill.textContent = d.status === 'missing' ? 'not installed' : (d.status || 'stopped');
+        document.getElementById('botDetail').textContent = d.detail ? ' Status: ' + d.detail : '';
+        const inv = document.getElementById('botInvite');
+        if (d.invite_url) { inv.href = d.invite_url; inv.classList.remove('disabled'); }
+        else { inv.removeAttribute('href'); inv.classList.add('disabled'); }
+    } catch (e) {}
+}
+
 // ─── Monitor ───
 function updateStatus(running) {
     const badge = document.getElementById('statusBadge');
@@ -2677,14 +5282,20 @@ function renderPausedGallery(urls) {
 }
 
 // ─── Modal / detail ───
-function renderDiff(diff) {
+function renderDiff(diff, url) {
     if (!diff || (!(diff.added||[]).length && !(diff.removed||[]).length)) {
         return '<div class="diff-title">No change details recorded</div>';
     }
     let html = '';
     if ((diff.added||[]).length) {
         html += '<div class="diff-block"><div class="diff-title">New content</div>';
-        html += diff.added.map(b => `<div class="diff-line diff-add">+ ${escHtml(b)}</div>`).join('');
+        html += diff.added.map(b => {
+            if (!url) return `<div class="diff-line diff-add">+ ${escHtml(b)}</div>`;
+            const id = TRACK_BLOCKS.push({ url, block: b, seen: diff.ts || '' }) - 1;
+            const on = isTracked(url, b);
+            return `<div class="diff-line diff-add"><span class="dl-txt">+ ${escHtml(b)}</span>
+                <button class="track-btn ${on ? 'on' : ''}" onclick="trackEntry(${id}, this)" title="${on ? 'Tracking this deadline (click to stop)' : 'Track this publication deadline'}">⏰</button></div>`;
+        }).join('');
         html += '</div>';
     }
     if ((diff.removed||[]).length) {
@@ -2721,20 +5332,114 @@ async function openSite(encUrl) {
     }
     html += '<div style="font-size:11px;color:var(--text-dim);letter-spacing:1px;margin-bottom:14px;word-break:break-all;">' + escHtml(url) + '</div>';
     html += '<div class="diff-title" style="color:var(--green);">Latest change</div>';
-    html += renderDiff(data.last_diff);
+    TRACK_BLOCKS = [];
+    html += renderDiff({ ...(data.last_diff || {}), ts: data.last_changed }, url);
 
     const hist = data.history || [];
     if (hist.length > 1) {
         html += '<div class="diff-title" style="margin-top:24px;color:var(--purple);">Change history</div>';
         hist.slice(1).forEach(h => {
             html += '<div class="hist-entry"><div class="hist-ts">' + new Date(h.ts).toLocaleString() + '</div>';
-            html += renderDiff(h) + '</div>';
+            html += renderDiff(h, url) + '</div>';
         });
     }
     body.innerHTML = html;
 }
 
 function closeModal() { document.getElementById('modal').classList.remove('open'); }
+
+// ─── Deadlines (1.7) ───
+let DEADLINES = [];
+let TRACK_BLOCKS = [];
+function isTracked(url, block) { return DEADLINES.some(d => !d.done && d.url === url && d.block === block); }
+function fmtLeft(secs) {
+    if (secs <= 0) return 'PASSED';
+    const d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600),
+          m = Math.floor(secs % 3600 / 60), s = Math.floor(secs % 60);
+    return (d ? d + 'd ' : '') + String(h).padStart(2, '0') + 'h ' + String(m).padStart(2, '0') + 'm ' + String(s).padStart(2, '0') + 's';
+}
+function renderDeadlines() {
+    const list = document.getElementById('dlList');
+    const active = DEADLINES.filter(d => !d.done);
+    document.getElementById('dlCount').textContent = active.length ? active.length + ' tracked' : '';
+    if (!DEADLINES.length) {
+        list.innerHTML = '<li class="dl-empty">Nothing tracked. Open a site and click ⏰ next to a new entry to get reminders at 24h, 1h and when its deadline passes.</li>';
+        return;
+    }
+    const now = Date.now() / 1000;
+    list.innerHTML = DEADLINES.map(d => {
+        const left = d.due - now;
+        const cls = d.done ? 'done' : (left < 3600 ? 'soon' : '');
+        const when = new Date(d.due * 1000).toLocaleString();
+        return `<li class="dl-item ${cls}">
+            <span class="dl-left" data-due="${d.due}">${fmtLeft(left)}</span>
+            <div class="dl-info"><div class="dl-victim" title="${escHtml(d.victim)}">${escHtml(d.victim)}</div>
+                <div class="dl-meta">${escHtml(d.site)} · ${escHtml(when)} · by ${escHtml(d.added_by)}</div></div>
+            <button class="btn btn-red btn-sm" onclick="untrack('${encodeURIComponent(d.id)}')" title="Stop tracking">✕</button>
+        </li>`;
+    }).join('');
+}
+function tickDeadlines() {
+    const now = Date.now() / 1000;
+    document.querySelectorAll('.dl-left[data-due]').forEach(el => {
+        const left = +el.dataset.due - now;
+        el.textContent = fmtLeft(left);
+        el.closest('.dl-item').classList.toggle('soon', left > 0 && left < 3600);
+    });
+}
+async function loadDeadlines() {
+    try { DEADLINES = (await api('/api/deadlines')).deadlines || []; renderDeadlines(); } catch (e) {}
+}
+async function trackEntry(id, btn) {
+    const t = TRACK_BLOCKS[id];
+    if (!t) return;
+    const existing = DEADLINES.find(d => !d.done && d.url === t.url && d.block === t.block);
+    if (existing) { await untrack(encodeURIComponent(existing.id)); btn.classList.remove('on'); return; }
+    let data = await api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen });
+    if (data.need_date) {
+        const due = prompt("Couldn't find a deadline in this entry.\nEnter it (UTC), e.g. 2026-12-05 03:55 or 2d 4h:");
+        if (!due) return;
+        data = await api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen, due });
+    }
+    if (data.ok) {
+        btn.classList.add('on');
+        toast('⏰ Tracking: ' + new Date(data.deadline.due * 1000).toLocaleString());
+        loadDeadlines();
+    } else toast(data.error || 'Could not track that', 'error');
+}
+async function untrack(encId) {
+    await api('/api/deadlines', 'DELETE', { id: decodeURIComponent(encId) });
+    toast('Stopped tracking');
+    loadDeadlines();
+}
+
+// ─── Settings popup (1.6.1) ───
+function showPane(key) {
+    document.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('active', p.dataset.pane === key));
+    document.querySelectorAll('.set-tab').forEach(t => {
+        const on = t.dataset.pane === key;
+        t.classList.toggle('active', on);
+        if (on) t.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    document.querySelector('.set-body').scrollTop = 0;
+    try { localStorage.setItem('webmon_settings_pane', key); } catch (e) {}
+    if (key === 'bot') loadBot();
+}
+function openSettings(key) {
+    let pane = key;
+    if (!pane) { try { pane = localStorage.getItem('webmon_settings_pane'); } catch (e) {} }
+    if (!document.querySelector(`.set-pane[data-pane="${pane}"]`)) pane = 'general';
+    document.getElementById('settingsModal').classList.add('open');
+    document.body.style.overflow = 'hidden';
+    showPane(pane);
+}
+function closeSettings() {
+    document.getElementById('settingsModal').classList.remove('open');
+    document.body.style.overflow = '';
+}
+function updateTabDots() {
+    document.querySelectorAll('.set-dot').forEach(d => d.classList.toggle('on', !!CFG[d.dataset.flag]));
+}
 
 // ─── Log ───
 async function fetchLog() {
@@ -2760,7 +5465,7 @@ function clearLog() {
 document.getElementById('newUrl').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
 document.getElementById('newNick').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
 document.getElementById('newKeyword').addEventListener('keypress', e => { if (e.key === 'Enter') addKeyword(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeSettings(); } });
 
 // ─── Tor ───
 async function checkTor() {
@@ -2853,6 +5558,16 @@ async function applyUpdate() {
 }
 
 // Init
+bindSettings();
+loadDeadlines();
+setInterval(loadDeadlines, 30000);
+setInterval(tickDeadlines, 1000);
+if (location.hash === '#settings') openSettings();
+// Tab dots follow the older (non data-cfg) on/off boxes straight away too
+[['tgEnabled', 'telegram_enabled'], ['kwEnabled', 'keyword_alerts_enabled'], ['haEnabled', 'ha_webhook_enabled']]
+    .forEach(([id, key]) => document.getElementById(id).addEventListener('change', e => { CFG[key] = e.target.checked; updateTabDots(); }));
+loadBot();
+setInterval(loadBot, 30000);
 loadConfig();
 fetchLog();
 checkTor();
@@ -2988,11 +5703,17 @@ def get_config():
 @app.route("/api/config", methods=["POST"])
 def update_config():
     cfg = load_config()
-    data = request.json
+    data = request.json or {}
+    bot_keys_changed = False
     for key in data:
         if key in cfg:
+            if key.startswith("discord_bot") and cfg.get(key) != data[key]:
+                bot_keys_changed = True
             cfg[key] = data[key]
     save_config(cfg)
+    if bot_keys_changed:
+        # 1.6: token / server / on-off changed: (re)start or stop the bot to match.
+        _in_background(restart_bot if cfg.get("discord_bot_enabled") else stop_bot)
     return jsonify({"ok": True})
 
 
@@ -3071,20 +5792,12 @@ def set_nickname():
 
 @app.route("/api/pause", methods=["POST"])
 def toggle_pause():
-    cfg = load_config()
     data = request.json
     url = (data.get("url") or "").strip()
-    if url not in cfg["urls"]:
+    now_paused = set_paused(url)
+    if now_paused is None:
         return jsonify({"ok": False, "error": "Unknown URL"})
-    paused = cfg.setdefault("paused_urls", [])
-    if url in paused:
-        paused.remove(url)
-        now_paused = False
-    else:
-        paused.append(url)
-        now_paused = True
-    save_config(cfg)
-    add_log("INFO", f"{'Paused' if now_paused else 'Resumed'}: {nickname_for(cfg, url)}")
+    _in_background(dc_update_status_board, load_config(), load_state())
     return jsonify({"ok": True, "paused": now_paused})
 
 
@@ -3095,17 +5808,12 @@ def toggle_priority():
     Stored under cfg["sites"][url] so it travels with the site's other
     overrides and can never leak onto another site.
     """
-    cfg = load_config()
     data = request.json
     url = (data.get("url") or "").strip()
-    if url not in cfg["urls"]:
+    now_priority = set_priority(url)
+    if now_priority is None:
         return jsonify({"ok": False, "error": "Unknown URL"})
-    sites = cfg.setdefault("sites", {})
-    site = sites.setdefault(url, {})
-    now_priority = not bool(site.get("priority"))
-    site["priority"] = now_priority
-    save_config(cfg)
-    add_log("INFO", f"Priority {'ON' if now_priority else 'off'}: {nickname_for(cfg, url)}")
+    _in_background(dc_update_status_board, load_config(), load_state())
     return jsonify({"ok": True, "priority": now_priority})
 
 
@@ -3178,52 +5886,117 @@ def test_ha_webhook():
     return jsonify({"ok": ok, "error": detail if not ok else None})
 
 
+# ── Discord routes (1.6) ──
+
+def _dc_result(ok, detail):
+    return jsonify({"ok": bool(ok), "detail": detail if ok else None, "error": None if ok else detail})
+
+
+@app.route("/api/discord/test", methods=["POST"])
+def discord_test():
+    target = (request.json or {}).get("target", "main")
+    return _dc_result(*dc_test(load_config(), target))
+
+
+@app.route("/api/discord/sample", methods=["POST"])
+def discord_sample():
+    cfg = load_config()
+    if not dc_valid_hook(cfg.get("discord_webhook_url")):
+        return _dc_result(False, "Set the main webhook URL first")
+    ok, detail = dc_sample(cfg)
+    return _dc_result(ok, "Sample alert sent" if ok else detail)
+
+
+@app.route("/api/discord/statusboard", methods=["POST"])
+def discord_statusboard():
+    cfg = load_config()
+    if not _dc_enabled(cfg):
+        return _dc_result(False, "Turn Discord on and set the main webhook first")
+    if not cfg.get("discord_status_board", True):
+        return _dc_result(False, "Live status board is switched off")
+    return _dc_result(*dc_update_status_board(cfg, load_state()))
+
+
+@app.route("/api/discord/digest", methods=["POST"])
+def discord_digest():
+    cfg = load_config()
+    if not dc_valid_hook(cfg.get("discord_webhook_url")):
+        return _dc_result(False, "Set the main webhook URL first")
+    ok, detail = dc_send_digest(cfg)
+    return _dc_result(ok, "Digest sent" if ok else detail)
+
+
+@app.route("/api/discord/reset", methods=["POST"])
+def discord_reset():
+    with _dc_lock:
+        rt = _dc_load_rt()
+        rt.pop("threads", None)
+        rt.pop("status_board", None)
+        _dc_save_rt(rt)
+    add_log("INFO", "Discord threads + status board reset")
+    return _dc_result(True, "Forgot saved threads and status board")
+
+
+@app.route("/api/deadlines", methods=["GET"])
+def deadlines_list():
+    return jsonify({"deadlines": list_deadlines(), "now": _now_epoch()})
+
+
+@app.route("/api/deadlines", methods=["POST"])
+def deadlines_add():
+    data = request.json or {}
+    url, block = (data.get("url") or "").strip(), data.get("block") or ""
+    if not url or not block:
+        return jsonify({"ok": False, "error": "Missing entry"})
+    due = None
+    if data.get("due"):
+        due = parse_user_due(str(data["due"]))
+        if not due:
+            return jsonify({"ok": False, "error": "Couldn't read that date. Try 2026-12-05 03:55 (UTC) or 2d 4h"})
+    d, need = add_deadline(url, block, due, added_by="dashboard", seen_iso=data.get("seen"))
+    if need:
+        return jsonify({"ok": False, "need_date": True})
+    return jsonify({"ok": True, "deadline": d})
+
+
+@app.route("/api/deadlines", methods=["DELETE"])
+def deadlines_remove():
+    ok = remove_deadline((request.json or {}).get("id", ""), by="dashboard")
+    return jsonify({"ok": ok})
+
+
+@app.route("/api/rlive/test", methods=["POST"])
+def rlive_test():
+    cfg = load_config()
+    if not (cfg.get("rlive_api_key") or "").strip():
+        return jsonify({"ok": False, "error": "Paste your API key first"})
+    ok, detail = rl_validate(cfg)
+    return jsonify({"ok": ok, "detail": detail if ok else None, "error": None if ok else detail})
+
+
+@app.route("/api/discord/bot", methods=["GET"])
+def discord_bot_status():
+    return jsonify(bot_status())
+
+
+@app.route("/api/discord/bot/restart", methods=["POST"])
+def discord_bot_restart():
+    ok, detail = restart_bot()
+    return _dc_result(ok, detail)
+
+
 @app.route("/api/monitor/toggle", methods=["POST"])
 def toggle_monitor():
-    global monitor_thread, monitor_running
-    with monitor_lock:
-        if monitor_running:
-            monitor_running = False
-            add_log("INFO", "Stopping monitor…")
-        else:
-            monitor_running = True
-            monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
-            monitor_thread.start()
-            add_log("INFO", "Monitor started")
+    if monitor_running:
+        stop_monitor("dashboard")
+    else:
+        start_monitor("dashboard")
     return jsonify({"running": monitor_running})
 
 
 @app.route("/api/monitor/check", methods=["POST"])
 def check_now():
-    def do_check():
-        cfg = load_config()
-        loaded_at = time.time()
-        state = load_state()
-        paused = set(cfg.get("paused_urls", []))
-        for url in cfg["urls"]:
-            if url in paused:
-                add_log("INFO", f"[Manual] Skipping paused site: {nickname_for(cfg, url)}")
-                continue
-            try:
-                if _acquire_check(url):
-                    try:
-                        result = process_url(url, cfg, state, manual=True)
-                        record_check(state, url, result != "error")
-                    finally:
-                        _release_check(url)
-                else:
-                    add_log("INFO", f"[Manual] {nickname_for(cfg, url)}: a check is already running, skipping this one")
-            except Exception as e:
-                add_log("ERROR", f"Error checking {nickname_for(cfg, url)}: {e}")
-                entry = state.get(url, {})
-                entry["status"] = "error"
-                entry["last_checked"] = datetime.now().isoformat(timespec="seconds")
-                state[url] = entry
-                record_check(state, url, False)
-        apply_pending_kw_resets(state, loaded_at)
-        save_state(state)
-
-    threading.Thread(target=do_check, daemon=True).start()
+    start_manual_check(None, source="dashboard")
     return jsonify({"ok": True})
 
 
@@ -3258,7 +6031,7 @@ def get_screenshot():
             return "Bad screenshot name.", 400
         path = os.path.join(shot_history_dir(url), shot)
     else:
-        path = os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png")
+        path = screenshot_path(url)
     if os.path.exists(path):
         return send_file(path, mimetype="image/png")
     return "No screenshot available yet.", 404
@@ -3329,10 +6102,16 @@ if __name__ == "__main__":
     # 1.2: running as a service means a reboot must bring monitoring back on
     # its own, not wait for someone to press START.
     if AUTOSTART and cfg.get("urls"):
-        with monitor_lock:
-            monitor_running = True
-            monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
-            monitor_thread.start()
+        start_monitor("service start")
         add_log("INFO", "Monitor started automatically (WEBMON_AUTOSTART=1)")
+
+    # 1.7: deadline reminders run whether or not monitoring is started
+    start_deadline_loop()
+
+    # 1.6: optional Discord slash-command bot
+    if cfg.get("discord_bot_enabled"):
+        ok, detail = start_bot()
+        if not ok:
+            add_log("WARN", f"Discord bot not started: {detail}")
 
     app.run(host=HOST, port=PORT, debug=False)

@@ -3,3 +3,7 @@ requests[socks]>=2.31
 pysocks>=1.7
 beautifulsoup4>=4.12
 playwright>=1.40
+# 1.6: Discord screenshot previews (optional, alerts still work without it)
+pillow>=10.0
+# 1.6: Discord slash-command bot (optional, only used if the bot is enabled)
+discord.py>=2.3

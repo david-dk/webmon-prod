@@ -1,5 +1,53 @@
 # Changelog
 
+## v1.7.0 (2026-12-05)
+
+- ⏰ Deadlines: click ⏰ next to a new entry (site page, or the button on a
+  Discord alert) to follow its publication deadline. webmon reads the date
+  from the entry, or asks for one. Reminders go to Discord (and Telegram) at
+  24h, 1h and when the deadline passes. A Deadlines card on the dashboard
+  counts them down. Only entries you pick are tracked.
+- With the Discord bot online, alerts are sent by the bot so they carry
+  buttons: ⏰ Track deadline, ✅ Reviewed, ⏸ Pause site. Webhooks still send
+  them (without buttons) if the bot is offline. Click "Invite bot" again
+  after updating so the bot can post in forum threads.
+- New bot commands: /track, /untrack, /deadlines, /search, /group.
+- ransomware.live (free PRO API key, ⚙ › ransomware.live): /search looks
+  through your sites' history and every group ransomware.live tracks;
+  /group shows a group's profile, leak sites and latest victims; new-entry
+  cards show other groups claiming the same victim; your keyword list is
+  checked against ransomware.live's newest claims every 30 minutes.
+
+## v1.6.2 (2026-12-05)
+
+- Live countdown timers (e.g. "Time remaining: 0d 17h 51m 55s") no longer
+  count as a change. A real change on the same line, such as a new
+  publication deadline date, still alerts.
+
+## v1.6.1 (2026-12-04)
+
+- All settings (check frequency, Telegram, keywords, Home Assistant, Discord,
+  Discord bot) moved into a ⚙ popup with a tab for each. A green dot on a tab
+  means it's switched on. Full screen on phones.
+- ⟳ CHECK button in the header (icon only on phones).
+- Discord site down / back alerts show the last 20 checks as green and red
+  squares, like the dashboard. The status board shows the last 10 per site.
+
+## v1.6.0 (2026-12-04)
+
+- Discord alerts, set up in the new Discord card (see DISCORD_SETUP.md):
+  change alerts with screenshot and one card per new entry, keyword and
+  priority alerts with a role ping, site down / back, Tor down / back,
+  monitoring started / stopped, a live status board and a daily digest.
+  Forum channels get one thread per site.
+- Seizure detection: a site that starts showing law-enforcement seizure
+  wording sends a loud alert to Discord, Telegram and Home Assistant.
+- Optional Discord bot with slash commands to check, pause, resume, flag
+  priority, view screenshots and changes, and manage keywords.
+- The ⟳ update-check button now looks like the other buttons.
+- Fix: saving settings can no longer change the built-in defaults while
+  webmon is running.
+
 ## v1.5.6 (2026-11-14)
 
 - Clicking a site shows the screenshots from its last 3 changes side by side
