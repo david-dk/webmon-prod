@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.3.0 (2026-12-05)
+
+- The daily digest can have its own channel (Daily digest webhook).
+- ✨ Set up Discord for me now makes six channels in the webmon category:
+  #leak-alerts, #keyword-hits, #system (health), #status-board,
+  #daily-digest and #deadlines. An existing #webmon channel is left alone
+  and no longer used; delete it if you like.
+
 ## v2.2.0 (2026-12-05)
 
 - ✨ Set up Discord for me (⚙ › Discord, needs the bot): creates or reuses

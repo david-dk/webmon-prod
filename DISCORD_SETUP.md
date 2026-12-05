@@ -14,7 +14,8 @@ optional bot) are in `requirements.txt`, so `./update.sh` installs them.
 
 Once the bot is on (step 6), go to **⚙ › Discord** and click **✨ Set up
 Discord for me**. The bot creates (or reuses, by name) `#leak-alerts`,
-`#keyword-hits`, `#webmon` and `#deadlines` in a **webmon** category, makes a
+`#keyword-hits`, `#system`, `#status-board`, `#daily-digest` and `#deadlines`
+in a **webmon** category, makes a
 webhook in each and fills in every box. Safe to click again. Skip the rest of
 this step if you use it.
 

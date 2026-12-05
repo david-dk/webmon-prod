@@ -54,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -139,6 +139,7 @@ DEFAULT_CONFIG = {
     "discord_keyword_mention": "",        # role ID to ping, or "everyone" / "here"
     "discord_ops_webhook_url": "",        # optional: health / Tor / monitor alerts
     "discord_status_webhook_url": "",     # optional: live status board message
+    "discord_digest_webhook_url": "",     # 2.3: optional: daily digest channel
     "discord_username": "DKrypt webmon",
     "discord_avatar_url": "",
     "discord_screenshots": True,          # cropped preview in the alert embed
@@ -1658,7 +1659,7 @@ def _dc_hook(cfg, kind):
         "keyword": [kw, main],
         "ops": [ops, main],
         "status": [status, ops, main],
-        "digest": [main],
+        "digest": [(cfg.get("discord_digest_webhook_url") or "").strip(), main],
         "deadline": [(cfg.get("discord_deadline_webhook_url") or "").strip(), kw, main],
     }.get(kind, [main])
     for h in order:
@@ -2432,6 +2433,7 @@ _DC_TARGETS = {
     "keyword": ("keyword", "discord_keyword_webhook_url", "Keyword, priority-site and seizure alerts land here, with your role ping."),
     "ops": ("ops", "discord_ops_webhook_url", "Site down / recovered, Tor and monitor start/stop alerts land here."),
     "status": ("status", "discord_status_webhook_url", "The live status board lives here."),
+    "digest": ("digest", "discord_digest_webhook_url", "The daily digest lands here."),
 }
 
 
@@ -2443,7 +2445,7 @@ def dc_test(cfg, target):
         return False, "Leak alerts webhook is missing or not a Discord webhook URL"
     note = ""
     if target != "main" and not dc_valid_hook(cfg.get(key)):
-        names = {"keyword": "loud alerts", "ops": "health", "status": "status board"}
+        names = {"keyword": "loud alerts", "ops": "health", "status": "status board", "digest": "daily digest"}
         note = f" (no {names.get(target, target)} webhook set, so it went to the leak alerts channel)"
     content, allowed = ("", {"parse": []})
     if target == "keyword":
@@ -3620,8 +3622,12 @@ SETUP_CHANNELS = (
     # channel name, what it's for, settings it fills
     ("leak-alerts", "Victim cards from the sites webmon monitors", ("discord_webhook_url",)),
     ("keyword-hits", "Loud alerts: keyword matches, priority sites, seizures (keep unmuted)", ("discord_keyword_webhook_url",)),
-    ("webmon", "webmon health (site down, Tor, start/stop) and the live status board",
-     ("discord_ops_webhook_url", "discord_status_webhook_url")),
+    ("system", "webmon health: site down / back, Tor down / back, monitoring started / stopped",
+     ("discord_ops_webhook_url",)),
+    ("status-board", "One live message showing every site's status, edited after each check",
+     ("discord_status_webhook_url",)),
+    ("daily-digest", "The daily summary: new victims per group, trends, keyword hits",
+     ("discord_digest_webhook_url",)),
     ("deadlines", "Publication deadlines you're tracking, with reminders and a countdown board", ()),
 )
 
@@ -3697,7 +3703,7 @@ def auto_setup_discord(cfg=None):
     add_log("INFO", "Discord set up automatically: " + ", ".join(done))
     _in_background(dc_update_status_board, load_config(), load_state())
     _in_background(update_deadline_board)
-    for name, _, keys in SETUP_CHANNELS[:2]:
+    for name, _, keys in SETUP_CHANNELS[:5]:
         _safe(_dc_request, "POST", hooks[keys[0]], {
             "username": (cfg.get("discord_username") or "DKrypt webmon")[:80],
             "content": f"✅ webmon is set up. This channel: {dict((n, t) for n, t, _ in SETUP_CHANNELS)[name]}."},
@@ -6059,7 +6065,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <div class="callout"><b>Easiest:</b> with the bot on, click <b>✨ Set up Discord for me</b> below and it creates the channels and fills in every box. Doing it by hand: only the <b>Leak alerts webhook</b> is required; leave any other box empty and those alerts go to the leak alerts channel. Get a URL in Discord: <code>channel ⚙ Edit Channel › Integrations › Webhooks › New Webhook › Copy Webhook URL</code>. Full walkthrough in <code>DISCORD_SETUP.md</code> in the install folder.</div>
 
                 <div class="btn-wrap" style="margin-bottom:16px;">
-                    <button class="btn btn-green btn-sm" onclick="if(confirm('The bot will create (or reuse) #leak-alerts, #keyword-hits, #webmon and #deadlines in a webmon category, and fill in every webhook box below. Continue?'))dcAction('/api/discord/autosetup', 'Discord set up').then(loadConfig)">✨ Set up Discord for me</button>
+                    <button class="btn btn-green btn-sm" onclick="if(confirm('The bot will create (or reuse) #leak-alerts, #keyword-hits, #system, #status-board, #daily-digest and #deadlines in a webmon category, and fill in every webhook box below. Continue?'))dcAction('/api/discord/autosetup', 'Discord set up').then(loadConfig)">✨ Set up Discord for me</button>
                 </div>
                 <div class="sub">Webhooks</div>
                 <div class="two-col">
@@ -6082,7 +6088,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     </div>
                     <div class="form-group">
                         <label class="form-label">Health webhook (site down, Tor, start/stop)</label>
-                        <input type="password" class="form-input hook" data-cfg="discord_ops_webhook_url" placeholder="optional, e.g. #webmon">
+                        <input type="password" class="form-input hook" data-cfg="discord_ops_webhook_url" placeholder="optional, e.g. #system">
                     </div>
                     <div class="form-group">
                         <label class="form-label">Deadline reminders webhook</label>
@@ -6095,7 +6101,11 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     </div>
                     <div class="form-group">
                         <label class="form-label">Status board webhook</label>
-                        <input type="password" class="form-input hook" data-cfg="discord_status_webhook_url" placeholder="optional, e.g. #webmon (empty: health channel)">
+                        <input type="password" class="form-input hook" data-cfg="discord_status_webhook_url" placeholder="optional, e.g. #status-board (empty: health channel)">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Daily digest webhook</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_digest_webhook_url" placeholder="optional, e.g. #daily-digest (empty: leak alerts channel)">
                     </div>
                     <div class="form-group">
                         <label class="form-label">Display name</label>
