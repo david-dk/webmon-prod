@@ -199,6 +199,10 @@ others fall back to it.
   it's online, alerts carry ⏰ Track deadline, ✅ Reviewed and ⏸ Pause site
   buttons.
 
+**Smart victim cards (2.0).** Alerts group each victim's lines into one card
+with website, size, country, sector, deadline and a screenshot cropped to that
+victim, labelled new / data published / deadline moved / updated / removed.
+
 **Deadlines (1.7).** Click ⏰ next to a new entry (on the site page or a
 Discord alert) to get reminders at 24h, 1h and when its publication deadline
 passes. Only entries you pick are tracked.

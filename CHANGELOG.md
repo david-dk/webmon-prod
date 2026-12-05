@@ -1,5 +1,26 @@
 # Changelog
 
+## v2.0.0 (2026-12-05)
+
+Smarter Discord alerts (detection is unchanged; this is how changes are shown):
+
+- One card per victim: lines that belong to the same victim (a site's card,
+  table row or list item) are grouped, so a name and its deadline arrive
+  together instead of as separate lines.
+- Facts pulled out and shown as fields: website, data size, country (with a
+  flag, from the text or the website's country domain), sector from
+  ransomware.live, the victim's logo, and the deadline as a live countdown.
+  Lines that only repeat those facts are dropped.
+- Each victim is labelled: 🆕 new, 📂 data published, ⏰ deadline moved (old →
+  new), ✏️ updated (just what changed) or 🗑️ removed.
+- A readable first line for phone notifications, e.g. "🆕 RedWire: 1 new ·
+  Acme Logistics Pty Ltd (🇦🇺, 1.2 TB)".
+- Screenshots cropped to each victim with a highlight box, instead of the top
+  of the page. The full page is still attached when it fits.
+- ⏰ buttons are named after the victim and track the whole record, so the
+  deadline and the name stay together.
+- Switch back to the old layout under ⚙ › Discord (Smart victim cards).
+
 ## v1.9.1 (2026-12-05)
 
 - Deadline reminders, the countdown board, /deadlines and the dashboard card
