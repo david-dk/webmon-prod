@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.4.0 (2026-12-05)
+
+- Channel icons: every channel the bot makes starts with an icon, like the
+  group channels: 🔔┃leak-alerts, 🚨┃keyword-hits, ⚙️┃system,
+  📊┃status-board, 🗞️┃daily-digest, ⏰┃deadlines, 🌐┃all-claims, 👀┃rl-watch,
+  and a flag for country channels (🇦🇺┃australia).
+- ✨ Set up Discord for me adds the icon to existing channels that don't have
+  one yet. Channels you've already given an icon are left alone.
+
 ## v2.3.0 (2026-12-05)
 
 - The daily digest can have its own channel (Daily digest webhook).

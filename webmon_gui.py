@@ -54,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -3142,7 +3142,8 @@ def rl_global_channel(cfg):
                 cat, err = _category(cfg, gid, COUNTRY_CATEGORY)
                 if cat:
                     ent, err = _make_channel(cfg, gid, cat, "all-claims",
-                                             "Every new claim ransomware.live lists, all groups and countries (webmon)")
+                                             "Every new claim ransomware.live lists, all groups and countries (webmon)",
+                                             iconed("all-claims"))
                     if ent:
                         rt = _dc_load_rt()
                         rt.setdefault("country_channels", {})["_global"] = ent
@@ -3508,7 +3509,8 @@ def _deadline_channel(cfg):
         return None
     with _gc_lock:
         ent, err = _make_channel(cfg, gid, None, "deadlines",
-                                 "Publication deadlines you're tracking in webmon (⏰), with reminders")
+                                 "Publication deadlines you're tracking in webmon (⏰), with reminders",
+                                 iconed("deadlines"))
         if not ent:
             add_log("WARN", f"Couldn't create #deadlines: {err}")
             return None
@@ -3618,6 +3620,16 @@ def ensure_country_channels(cfg=None):
 
 
 SETUP_CATEGORY = "webmon"
+CHANNEL_ICONS = {
+    "leak-alerts": "🔔", "keyword-hits": "🚨", "system": "⚙️", "status-board": "📊",
+    "daily-digest": "🗞️", "deadlines": "⏰", "all-claims": "🌐", "rl-watch": "👀",
+}
+
+
+def iconed(name, icon=None):
+    """2.4: '🔔┃leak-alerts' style name (the same look as the group channels)."""
+    icon = icon or CHANNEL_ICONS.get(name, "")
+    return f"{icon}┃{name}" if icon else name
 SETUP_CHANNELS = (
     # channel name, what it's for, settings it fills
     ("leak-alerts", "Victim cards from the sites webmon monitors", ("discord_webhook_url",)),
@@ -3659,8 +3671,13 @@ def auto_setup_discord(cfg=None):
         existing = next((c for c in channels if c.get("type") == 0 and _bare(c.get("name")) == name), None)
         if existing:
             ch_id = existing["id"]
+            patch = {}
             if existing.get("parent_id") != cat:
-                _dc_request("PATCH", f"{DISCORD_API}/channels/{ch_id}", {"parent_id": cat}, headers=h, give_up_over=20)
+                patch["parent_id"] = cat
+            if "┃" not in (existing.get("name") or ""):          # leave your own icons alone
+                patch["name"] = iconed(name)
+            if patch:
+                _dc_request("PATCH", f"{DISCORD_API}/channels/{ch_id}", patch, headers=h, give_up_over=20)
             # Reuse a working webhook we already have for this channel (Discord caps a
             # channel at 15), else make one.
             hook = ""
@@ -3678,7 +3695,7 @@ def auto_setup_discord(cfg=None):
             ent = {"channel_id": ch_id, "webhook_url": hook, "name": existing.get("name")}
             done.append(f"#{name} (kept)")
         else:
-            ent, err = _make_channel(cfg, gid, cat, name, topic)
+            ent, err = _make_channel(cfg, gid, cat, name, topic, iconed(name))
             if not ent:
                 return False, err
             done.append(f"#{name} (new)")
@@ -3691,6 +3708,15 @@ def auto_setup_discord(cfg=None):
             rt.setdefault("country_channels", {})["_deadlines"] = ent
             rt.pop("deadline_board", None)
             _dc_save_rt(rt)
+    by_id = {c["id"]: c for c in channels}
+    for key, ent2 in (_dc_load_rt().get("country_channels") or {}).items():
+        c = by_id.get(ent2.get("channel_id"))
+        if not c or "┃" in (c.get("name") or "") or key == "_deadlines":
+            continue
+        icon = {"_global": CHANNEL_ICONS["all-claims"], "_watch": CHANNEL_ICONS["rl-watch"]}.get(key) or flag(key)
+        if icon:
+            _dc_request("PATCH", f"{DISCORD_API}/channels/{c['id']}", {"name": iconed(_bare(c["name"]), icon)},
+                        headers=h, give_up_over=20)
     cfg = load_config()
     cfg.update(hooks)
     cfg.update(discord_enabled=True, discord_forum_threads=False, discord_deadline_webhook_url="",
@@ -3730,7 +3756,8 @@ def _country_channel(cfg, cc):
                 cat, err = _category(cfg, gid, COUNTRY_CATEGORY)
                 if cat:
                     ent, err = _make_channel(cfg, gid, cat, COUNTRY_NAMES.get(cc, f"country-{cc.lower()}"),
-                                             f"New ransomware.live victims in {cc}, posted by webmon")
+                                             f"New ransomware.live victims in {cc}, posted by webmon",
+                                             iconed(COUNTRY_NAMES.get(cc, f"country-{cc.lower()}"), flag(cc)))
                     if ent:
                         rt = _dc_load_rt()
                         rt.setdefault("country_channels", {})[cc] = ent
@@ -3870,7 +3897,8 @@ def rl_watch_channel(cfg):
                 cat, err = _category(cfg, gid, COUNTRY_CATEGORY)
                 if cat:
                     ent, err = _make_channel(cfg, gid, cat, "rl-watch",
-                                             "Hits for the ransomware.live watch list (/rlwatch), posted by webmon")
+                                             "Hits for the ransomware.live watch list (/rlwatch), posted by webmon",
+                                             iconed("rl-watch"))
                     if ent:
                         rt = _dc_load_rt()
                         rt.setdefault("country_channels", {})["_watch"] = ent
