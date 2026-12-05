@@ -54,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.1"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -116,6 +116,7 @@ DEFAULT_CONFIG = {
     # 1.6: seizure / takedown detection: phrases that appear on law-enforcement
     # seizure banners. Checked BEFORE the collapse guard, because a seizure
     # page is tiny and would otherwise be written off as a failed render.
+    "ignore_paged_out": True,             # 2.4.1: oldest entries pushed to page 2 aren't "removed"
     "seizure_detection": True,
     "seizure_phrases": [
         "this hidden site has been seized",
@@ -3990,7 +3991,7 @@ def extract_records(raw, cfg):
         return []
     cfg2 = cfg if cfg.get("api_url") else with_profile(cfg, raw)
     if cfg2.get("api_url") or cfg2.get("block_selectors"):
-        return [{"lines": [p.strip() for p in b.split(" | ") if p.strip()] or [b], "blocks": [b]}
+        return [{"lines": [p.strip() for p in b.split(" | ") if p.strip()] or [b], "blocks": [b], "sig": "block"}
                 for b in content_blocks(raw, cfg2)]
     soup = BeautifulSoup(raw, "html.parser")
     for tag in soup(["script", "style", "noscript"]):
@@ -4015,7 +4016,7 @@ def extract_records(raw, cfg):
             seen.add(text)
             leaves.append((text, el))
     if not leaves:
-        return [{"lines": [b], "blocks": [b]} for b in segment_blocks(raw, cfg2)]
+        return [{"lines": [b], "blocks": [b], "sig": "line"} for b in segment_blocks(raw, cfg2)]
 
     leaf_ids = {id(el) for _, el in leaves}
     n_leaves, n_text = {}, {}
@@ -4047,13 +4048,15 @@ def extract_records(raw, cfg):
             node = parent
         return best
 
-    groups, order = {}, []
+    groups, order, sigs = {}, [], {}
     for text, el in leaves:
         c = container(el)
         key = id(c) if c is not None else id(el)
         if key not in groups:
             groups[key] = []
             order.append(key)
+            # layout signature: same for every victim card / row / list item on a page
+            sigs[key] = repr(_sig(c)) if c is not None else repr(_sig(el)) + "<" + repr(_sig(el.parent))
         groups[key].append((text, el))
     out = []
     for k in order:
@@ -4065,7 +4068,7 @@ def extract_records(raw, cfg):
             sub = [x for x in sub if len(x) >= 2 and not _is_noise_block(x)]
             if len(sub) >= 2:
                 lines = sub
-        out.append({"lines": lines, "blocks": texts})
+        out.append({"lines": lines, "blocks": texts, "sig": sigs[k]})
     return out
 
 
@@ -4205,6 +4208,45 @@ def describe_change(old_raw, new_raw, cfg, diff, site_url, seen_iso=None):
 
     items.sort(key=lambda it: ITEM_ORDER.index(it["type"]))
     return items[:40]
+
+
+_FOOTERISH_RE = re.compile(
+    r"^(?:«|»|‹|›|<|>|prev(?:ious)?|next|first|last|page\b|more\b|load\s+more|show\s+more|[\d\s.…|/-]+$)|"
+    r"©|copyright|all\s+rights\s+reserved|powered\s+by", re.I)
+
+
+def paged_out_blocks(old_raw, new_raw, cfg, diff, site_url=""):
+    """2.4.1: a leak site's front page shows only the newest victims, so each
+    new one pushes the oldest onto page 2. Returns the removed blocks that are
+    just that: the entries that vanished are the LAST victims on the old page
+    (ignoring unchanged footer/pagination after them) and at least as many new
+    victims appeared. Anything else (a victim gone from the middle, or nothing
+    new added) is still a real removal."""
+    removed = set(diff.get("removed") or [])
+    added = set(diff.get("added") or [])
+    if not removed or not added:
+        return []
+    clip = _clip
+    victimish = lambda r: (len(_alnum(" ".join(r["lines"]))) >= 4
+                           and not _FOOTERISH_RE.search(" ".join(r["lines"]).strip()))
+    old_v = [r for r in extract_records(old_raw, cfg) if victimish(r)]
+    new_v = [r for r in extract_records(new_raw, cfg) if victimish(r)]
+    gone = lambda r: any(clip(b) in removed for b in r["blocks"])
+    rem = [r for r in old_v if gone(r)]
+    if not rem:
+        return []
+    # Only entries laid out like the removed ones (same card / row / list-item
+    # type) count, so headers, pagers and footers can't get in the way.
+    sigs = {r.get("sig") for r in rem}
+    if len(sigs) != 1:
+        return []
+    same = [r for r in old_v if r.get("sig") in sigs]
+    if [id(r) for r in same[-len(rem):]] != [id(r) for r in rem]:
+        return []                               # something other than the last ones went
+    fresh = [r for r in new_v if r.get("sig") in sigs and any(clip(b) in added for b in r["blocks"])]
+    if len(fresh) < len(rem):
+        return []
+    return [b for r in rem for b in r["blocks"] if clip(b) in removed]
 
 
 def change_headline(site, items):
@@ -4539,6 +4581,16 @@ def process_url(url, cfg, state, manual=False):
         old_blocks = content_blocks(old_html, scfg) if old_html else []
         new_blocks = content_blocks(html, scfg)
         diff = compute_change(old_blocks, new_blocks)
+
+        # 2.4.1: entries that only slid onto the next page aren't "removed".
+        if cfg.get("ignore_paged_out", True) and diff["removed"] and diff["added"]:
+            drop = set(_safe(paged_out_blocks, old_html, html, scfg, diff, url) or [])
+            if drop:
+                diff["paged_out"] = [b for b in diff["removed"] if b in drop]
+                diff["removed"] = [b for b in diff["removed"] if b not in drop]
+                n_po = len(diff["paged_out"])
+                add_log("INFO", f"{label}: {n_po} older entr{'y' if n_po == 1 else 'ies'} moved to the next "
+                                f"page - not reported as removed")
 
         # Hash moved but the meaningful block diff is empty: whitespace,
         # attribute noise, volatile bits not caught by the flat hash, or
@@ -6163,6 +6215,8 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 
                 <div class="sub">What gets sent</div>
                 <div class="toggles">
+                    <label class="toggle"><input type="checkbox" data-cfg="ignore_paged_out">
+                        <div><div class="toggle-title">📄 Ignore entries pushed to page 2</div><div class="toggle-hint">When new victims push the oldest off the front page, those aren't reported as removed. A victim that disappears from the middle of the list still is.</div></div></label>
                     <label class="toggle"><input type="checkbox" data-cfg="seizure_detection">
                         <div><div class="toggle-title">🚔 Seizure / takedown detection</div><div class="toggle-hint">Loud alert on Discord, Telegram and Home Assistant when a site starts showing law-enforcement seizure wording.</div></div></label>
                     <label class="toggle"><input type="checkbox" data-cfg="discord_screenshots">

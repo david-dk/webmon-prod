@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.4.1 (2026-12-05)
+
+- Entries pushed onto page 2 are no longer reported as removed. When new
+  victims appear and the same number (or fewer) of the LAST entries on the
+  page disappear, those are treated as moved to the next page: no 🗑️ removed
+  alert, and the log says so. A victim that disappears from the middle of the
+  list, or with nothing new added, still alerts. Switch: ⚙ › General.
+
 ## v2.4.0 (2026-12-05)
 
 - Channel icons: every channel the bot makes starts with an icon, like the
