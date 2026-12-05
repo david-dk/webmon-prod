@@ -10,16 +10,26 @@ optional bot) are in `requirements.txt`, so `./update.sh` installs them.
 1. In Discord, click **+** in the server list, then **Create My Own**, then **For me and my friends**. Name it, e.g. `DKrypt Intel`.
 2. Click the cog next to your name (User Settings), then **Advanced**, then turn on **Developer Mode**. This adds "Copy ID" to right-click menus, which you need for role and server IDs.
 
-## 3. Create webhooks (the alerts)
+## 3. Quickest: let the bot set it up
+
+Once the bot is on (step 6), go to **⚙ › Discord** and click **✨ Set up
+Discord for me**. The bot creates (or reuses, by name) `#leak-alerts`,
+`#keyword-hits`, `#webmon` and `#deadlines` in a **webmon** category, makes a
+webhook in each and fills in every box. Safe to click again. Skip the rest of
+this step if you use it.
+
+### Or by hand: one webhook per channel
+
+Create webhooks (the alerts)
 
 A webhook is a secret URL that lets webmon post into one channel. Only the **main** one is required.
 
 Suggested channels:
 
-| Channel | Type | Webhook field (⚙ › Discord) | What lands there |
+| Channel | Type | Box under ⚙ › Discord | What lands there |
 |---|---|---|---|
-| `#leak-alerts` | Forum (or Text) | Main webhook | Change alerts with screenshot and victim cards |
-| `#keyword-hits` | Text | Keyword / priority / seizure webhook | Keyword matches, priority-site updates and seizure alerts, with a role ping |
+| `#leak-alerts` | Forum (or Text) | Leak alerts webhook | Change alerts with screenshot and victim cards |
+| `#keyword-hits` | Text | Loud alerts webhook | Keyword matches, priority-site updates and seizure alerts, with a role ping |
 | `#webmon-ops` | Text | Ops webhook | Site down/back, Tor down/back, monitor start/stop |
 | `#status` | Text | Status board webhook | One live message, edited after every check |
 

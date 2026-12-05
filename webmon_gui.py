@@ -54,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -2428,7 +2428,7 @@ def maybe_send_digest(cfg):
 # ── Tests from the Discord card ──────────────
 
 _DC_TARGETS = {
-    "main": ("site", "discord_webhook_url", "Change alerts land here."),
+    "main": ("site", "discord_webhook_url", "Leak alerts from your sites land here."),
     "keyword": ("keyword", "discord_keyword_webhook_url", "Keyword, priority-site and seizure alerts land here, with your role ping."),
     "ops": ("ops", "discord_ops_webhook_url", "Site down / recovered, Tor and monitor start/stop alerts land here."),
     "status": ("status", "discord_status_webhook_url", "The live status board lives here."),
@@ -2440,10 +2440,11 @@ def dc_test(cfg, target):
         return False, "Unknown target"
     kind, key, what = _DC_TARGETS[target]
     if not dc_valid_hook(cfg.get("discord_webhook_url")):
-        return False, "Main webhook URL is missing or not a Discord webhook URL"
+        return False, "Leak alerts webhook is missing or not a Discord webhook URL"
     note = ""
     if target != "main" and not dc_valid_hook(cfg.get(key)):
-        note = f" (no {target} webhook set, so it went to the main one)"
+        names = {"keyword": "loud alerts", "ops": "health", "status": "status board"}
+        note = f" (no {names.get(target, target)} webhook set, so it went to the leak alerts channel)"
     content, allowed = ("", {"parse": []})
     if target == "keyword":
         content, allowed = _dc_mention(cfg)
@@ -3284,6 +3285,29 @@ def _make_channel(cfg, gid, cat_id, name, topic, display_name=None):
     return {"channel_id": ch["id"], "webhook_url": hook, "name": ch.get("name") or _slug(name)}, None
 
 
+def _repair_webhook(cfg, ent):
+    """2.2: a bot-made channel's webhook was deleted: make a new one in the SAME
+    channel (never a duplicate channel) and update every map that points at it."""
+    if not (ent and ent.get("channel_id") and _bot_can_manage(cfg)):
+        return None
+    wh, err = _dc_request("POST", f"{DISCORD_API}/channels/{ent['channel_id']}/webhooks",
+                          {"name": (cfg.get("discord_username") or "DKrypt webmon")[:80]}, headers=_bot_headers(cfg))
+    if not (wh and wh.get("token")):
+        add_log("WARN", f"Couldn't remake a webhook: {_perm_hint(err)}")
+        return None
+    hook = f"https://discord.com/api/webhooks/{wh['id']}/{wh['token']}"
+    with _gc_lock:
+        rt = _dc_load_rt()
+        for mapname in ("group_channels", "country_channels"):
+            for e in (rt.get(mapname) or {}).values():
+                if e.get("channel_id") == ent["channel_id"]:
+                    e["webhook_url"] = hook
+        _dc_save_rt(rt)
+    ent["webhook_url"] = hook
+    add_log("INFO", "Remade a deleted Discord webhook for a bot channel")
+    return hook
+
+
 def _group_icon(cfg, urls, state):
     """🔴 if an active site in the group is down, 🟢 if any is active, ⏸ if all paused."""
     paused = set(cfg.get("paused_urls", []))
@@ -3420,7 +3444,9 @@ def dc_send_group_copy(cfg, url, payload, files=None, components=None):
             return msg, None
     else:
         err = "group channel has no webhook"
-    if err and ("10003" in err or "10015" in err):   # channel or webhook deleted: rebuild next time
+    if err and "10015" in err and _repair_webhook(cfg, ent):          # webhook deleted: remake it
+        return _dc_request("POST", ent["webhook_url"], body, files, {"wait": "true"})
+    if err and "10003" in err:                                       # channel deleted: rebuild next sync
         with _gc_lock:
             rt = _dc_load_rt()
             (rt.get("group_channels") or {}).pop(_slug(site_group(cfg, url)), None)
@@ -3589,6 +3615,96 @@ def ensure_country_channels(cfg=None):
     return made
 
 
+SETUP_CATEGORY = "webmon"
+SETUP_CHANNELS = (
+    # channel name, what it's for, settings it fills
+    ("leak-alerts", "Victim cards from the sites webmon monitors", ("discord_webhook_url",)),
+    ("keyword-hits", "Loud alerts: keyword matches, priority sites, seizures (keep unmuted)", ("discord_keyword_webhook_url",)),
+    ("webmon", "webmon health (site down, Tor, start/stop) and the live status board",
+     ("discord_ops_webhook_url", "discord_status_webhook_url")),
+    ("deadlines", "Publication deadlines you're tracking, with reminders and a countdown board", ()),
+)
+
+
+def _bare(name):
+    """Channel name without a leading icon (🟢┃inc-ransom -> inc-ransom)."""
+    return (name or "").split("┃")[-1].strip().lower()
+
+
+def auto_setup_discord(cfg=None):
+    """2.2: the bot creates (or reuses, by name) the core channels in a "webmon"
+    category, makes a webhook in each and fills in every webhook box. Safe to
+    click again: existing channels are reused, never duplicated."""
+    cfg = cfg or load_config()
+    if not _bot_can_manage(cfg):
+        return False, "Turn the bot on first (⚙ › Discord Bot), then try again"
+    gid, err = _guild_id(cfg)
+    if not gid:
+        return False, err
+    h = _bot_headers(cfg)
+    channels, err = _dc_request("GET", f"{DISCORD_API}/guilds/{gid}/channels", headers=h)
+    if channels is None:
+        return False, _perm_hint(err)
+    cat, err = _category(cfg, gid, SETUP_CATEGORY, channels)
+    if not cat:
+        return False, err
+    done, hooks = [], {}
+    for name, topic, keys in SETUP_CHANNELS:
+        existing = next((c for c in channels if c.get("type") == 0 and _bare(c.get("name")) == name), None)
+        if existing:
+            ch_id = existing["id"]
+            if existing.get("parent_id") != cat:
+                _dc_request("PATCH", f"{DISCORD_API}/channels/{ch_id}", {"parent_id": cat}, headers=h, give_up_over=20)
+            # Reuse a working webhook we already have for this channel (Discord caps a
+            # channel at 15), else make one.
+            hook = ""
+            known = [cfg.get(k) for k in keys] + [((_dc_load_rt().get("country_channels") or {}).get("_deadlines") or {}).get("webhook_url")]
+            for cand in known:
+                if dc_valid_hook(cand):
+                    info, _ = _dc_request("GET", cand)
+                    if info and str(info.get("channel_id")) == str(ch_id):
+                        hook = cand
+                        break
+            if not hook:
+                wh, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch_id}/webhooks",
+                                      {"name": (cfg.get("discord_username") or "DKrypt webmon")[:80]}, headers=h)
+                hook = f"https://discord.com/api/webhooks/{wh['id']}/{wh['token']}" if wh and wh.get("token") else ""
+            ent = {"channel_id": ch_id, "webhook_url": hook, "name": existing.get("name")}
+            done.append(f"#{name} (kept)")
+        else:
+            ent, err = _make_channel(cfg, gid, cat, name, topic)
+            if not ent:
+                return False, err
+            done.append(f"#{name} (new)")
+        if not ent.get("webhook_url"):
+            return False, f"Couldn't make a webhook in #{name}: give the bot Manage Webhooks"
+        for k in keys:
+            hooks[k] = ent["webhook_url"]
+        if name == "deadlines":
+            rt = _dc_load_rt()
+            rt.setdefault("country_channels", {})["_deadlines"] = ent
+            rt.pop("deadline_board", None)
+            _dc_save_rt(rt)
+    cfg = load_config()
+    cfg.update(hooks)
+    cfg.update(discord_enabled=True, discord_forum_threads=False, discord_deadline_webhook_url="",
+               discord_deadline_channel=True)
+    save_config(cfg)
+    rt = _dc_load_rt()
+    for k in ("threads", "status_board", "hook_channels"):
+        rt.pop(k, None)                     # old forum threads / board belonged to the old webhooks
+    _dc_save_rt(rt)
+    add_log("INFO", "Discord set up automatically: " + ", ".join(done))
+    _in_background(dc_update_status_board, load_config(), load_state())
+    _in_background(update_deadline_board)
+    for name, _, keys in SETUP_CHANNELS[:2]:
+        _safe(_dc_request, "POST", hooks[keys[0]], {
+            "username": (cfg.get("discord_username") or "DKrypt webmon")[:80],
+            "content": f"✅ webmon is set up. This channel: {dict((n, t) for n, t, _ in SETUP_CHANNELS)[name]}."},
+            None, {"wait": "true"})
+    return True, "Done: " + ", ".join(done) + ". Every webhook box is filled in."
+
+
 # ── Country feed ─────────────────────────────
 
 def _countries(cfg):
@@ -3689,10 +3805,11 @@ def _dc_post_to(cfg, ch, payload, components=None):
         if msg is not None:
             return msg
     if ch.get("webhook_url"):
-        msg, err = _dc_request("POST", ch["webhook_url"],
-                               {"allowed_mentions": {"parse": []}, **payload,
-                                "username": (cfg.get("discord_username") or "DKrypt webmon")[:80]},
-                               None, {"wait": "true"})
+        body = {"allowed_mentions": {"parse": []}, **payload,
+                "username": (cfg.get("discord_username") or "DKrypt webmon")[:80]}
+        msg, err = _dc_request("POST", ch["webhook_url"], body, None, {"wait": "true"})
+        if msg is None and err and "10015" in err and _repair_webhook(cfg, ch):
+            msg, err = _dc_request("POST", ch["webhook_url"], body, None, {"wait": "true"})
         if msg is None:
             add_log("ERROR", f"Discord post failed: {err}")
         return msg
@@ -5505,7 +5622,7 @@ body::after {
 
 .toast {
     position: fixed; bottom: 30px; right: 30px; padding: 14px 24px; border-radius: 4px;
-    font-size: 12px; font-weight: 500; letter-spacing: 1px; z-index: 10000;
+    font-size: 12px; font-weight: 500; letter-spacing: 1px; z-index: 10010;
     animation: slideIn 0.3s ease; border: 1px solid;
 }
 .toast.success { background: var(--green-dim); color: var(--green); border-color: var(--green); }
@@ -5549,6 +5666,13 @@ body::after {
     display: none; align-items: center; justify-content: center; padding: 30px;
 }
 .modal-overlay.open { display: flex; }
+/* 2.2: unmistakable save feedback in the settings header */
+.saved-pill { display: inline-block; margin-left: 12px; padding: 3px 10px; border-radius: 12px; font-size: 10px;
+    letter-spacing: 1.5px; opacity: 0; transform: translateY(-2px); transition: opacity .25s, transform .25s; vertical-align: middle; }
+.saved-pill.show { opacity: 1; transform: none; }
+.saved-pill.ok { background: var(--green-dim); color: var(--green); border: 1px solid var(--green); }
+.saved-pill.bad { background: var(--red-dim); color: var(--red); border: 1px solid var(--red); }
+.saved-pill.busy { background: var(--bg3); color: var(--text-dim); border: 1px solid var(--border); }
 /* 1.7: deadlines */
 .dl-item { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--border); }
 .dl-item:last-child { border-bottom: none; }
@@ -5809,7 +5933,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 <div class="modal-overlay" id="settingsModal" onclick="if(event.target===this)closeSettings()">
     <div class="modal settings-modal" role="dialog" aria-label="Settings">
         <div class="modal-header">
-            <span class="modal-title">⚙ SETTINGS</span>
+            <span class="modal-title">⚙ SETTINGS <span id="savedPill" class="saved-pill" aria-live="polite"></span></span>
             <button class="modal-close" onclick="closeSettings()" aria-label="Close settings">✕</button>
         </div>
         <div class="set-tabs" id="setTabs">
@@ -5932,29 +6056,33 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 </label>
             </div>
             <div class="card-body">
-                <div class="callout">Only the <b>main webhook</b> is required. Every other webhook is optional and falls back to the main one. Get a URL in Discord: <code>channel ⚙ Edit Channel › Integrations › Webhooks › New Webhook › Copy Webhook URL</code>. Full walkthrough in <code>DISCORD_SETUP.md</code> in the install folder.</div>
+                <div class="callout"><b>Easiest:</b> with the bot on, click <b>✨ Set up Discord for me</b> below and it creates the channels and fills in every box. Doing it by hand: only the <b>Leak alerts webhook</b> is required; leave any other box empty and those alerts go to the leak alerts channel. Get a URL in Discord: <code>channel ⚙ Edit Channel › Integrations › Webhooks › New Webhook › Copy Webhook URL</code>. Full walkthrough in <code>DISCORD_SETUP.md</code> in the install folder.</div>
 
+                <div class="btn-wrap" style="margin-bottom:16px;">
+                    <button class="btn btn-green btn-sm" onclick="if(confirm('The bot will create (or reuse) #leak-alerts, #keyword-hits, #webmon and #deadlines in a webmon category, and fill in every webhook box below. Continue?'))dcAction('/api/discord/autosetup', 'Discord set up').then(loadConfig)">✨ Set up Discord for me</button>
+                </div>
                 <div class="sub">Webhooks</div>
                 <div class="two-col">
                     <div class="form-group">
-                        <label class="form-label">Main webhook (change alerts) *</label>
+                        <label class="form-label">Leak alerts webhook (required)</label>
                         <input type="password" class="form-input hook" data-cfg="discord_webhook_url" placeholder="https://discord.com/api/webhooks/…">
+                        <div class="form-hint">Victim cards from the sites you monitor, e.g. #leak-alerts. Also used for any box below that's left empty.</div>
                         <label class="toggle" style="margin-top:8px;padding:8px 10px;">
                             <input type="checkbox" data-cfg="discord_forum_threads">
                             <div><div class="toggle-title">Forum mode: one thread per site</div>
-                            <div class="toggle-hint">Tick this if the main webhook is in a Forum channel. Each threat actor gets its own running timeline.</div></div>
+                            <div class="toggle-hint">Only tick this if the leak alerts channel is a Forum channel. Each threat actor gets its own running timeline.</div></div>
                         </label>
                     </div>
                     <div class="form-group">
-                        <label class="form-label">Keyword / priority / seizure webhook (loud)</label>
-                        <input type="password" class="form-input hook" data-cfg="discord_keyword_webhook_url" placeholder="optional, falls back to main">
-                        <label class="form-label" style="margin-top:12px;">Ping on keyword / priority / seizure</label>
+                        <label class="form-label">Loud alerts webhook (keyword, priority, seizure)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_keyword_webhook_url" placeholder="optional, e.g. #keyword-hits (keep it unmuted)">
+                        <label class="form-label" style="margin-top:12px;">Role to ping on loud alerts</label>
                         <input type="text" class="form-input" data-cfg="discord_keyword_mention" placeholder="role ID, or everyone / here">
                         <div class="form-hint">Role ID: Server Settings › Roles › right-click role › Copy Role ID (needs Developer Mode on).</div>
                     </div>
                     <div class="form-group">
-                        <label class="form-label">Ops webhook (health, Tor, start/stop)</label>
-                        <input type="password" class="form-input hook" data-cfg="discord_ops_webhook_url" placeholder="optional, falls back to main">
+                        <label class="form-label">Health webhook (site down, Tor, start/stop)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_ops_webhook_url" placeholder="optional, e.g. #webmon">
                     </div>
                     <div class="form-group">
                         <label class="form-label">Deadline reminders webhook</label>
@@ -5967,7 +6095,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     </div>
                     <div class="form-group">
                         <label class="form-label">Status board webhook</label>
-                        <input type="password" class="form-input hook" data-cfg="discord_status_webhook_url" placeholder="optional, falls back to ops, then main">
+                        <input type="password" class="form-input hook" data-cfg="discord_status_webhook_url" placeholder="optional, e.g. #webmon (empty: health channel)">
                     </div>
                     <div class="form-group">
                         <label class="form-label">Display name</label>
@@ -6029,9 +6157,9 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 
                 <div class="sub">Try it</div>
                 <div class="btn-wrap">
-                    <button class="btn btn-discord btn-sm" onclick="dcTest('main')">✅ Test main</button>
-                    <button class="btn btn-discord btn-sm" onclick="dcTest('keyword')">✅ Test keyword ping</button>
-                    <button class="btn btn-discord btn-sm" onclick="dcTest('ops')">✅ Test ops</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('main')">✅ Test leak alerts</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('keyword')">✅ Test loud alerts + ping</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('ops')">✅ Test health</button>
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/sample', 'Sample alert sent')">🧪 Send sample alert</button>
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/statusboard', 'Status board updated')">📊 Post / refresh status board</button>
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/digest', 'Digest sent')">🗞️ Send digest now</button>
@@ -6170,11 +6298,30 @@ let CFG = { urls: [], nicknames: {}, paused_urls: [] };
 let STATE = {};
 let SHOTS = {};
 
+let _savedTimer = null;
+function flashSaved(state) {
+    const el = document.getElementById('savedPill');
+    if (!el) return;
+    el.className = 'saved-pill show ' + state;
+    el.textContent = state === 'ok' ? '✓ SAVED' : state === 'bad' ? '✕ NOT SAVED' : 'SAVING…';
+    clearTimeout(_savedTimer);
+    if (state !== 'busy') _savedTimer = setTimeout(() => el.classList.remove('show'), state === 'ok' ? 2200 : 6000);
+}
+
 async function api(path, method='GET', body=null) {
     const opts = { method, headers: { 'Content-Type': 'application/json' } };
     if (body) opts.body = JSON.stringify(body);
-    const r = await fetch(path, opts);
-    return r.json();
+    const isSave = method === 'POST' && ['/api/config', '/api/site_group'].includes(path);
+    if (isSave) flashSaved('busy');
+    try {
+        const r = await fetch(path, opts);
+        const data = await r.json();
+        if (isSave) flashSaved(r.ok && data.ok !== false ? 'ok' : 'bad');
+        return data;
+    } catch (e) {
+        if (isSave) flashSaved('bad');
+        throw e;
+    }
 }
 
 function toast(msg, type='success') {
@@ -6564,7 +6711,6 @@ async function saveField(el) {
     await api('/api/config', 'POST', { [key]: val });
     CFG[key] = val;
     updateTabDots();
-    toast('Saved');
     if (key.startsWith('discord_bot')) setTimeout(loadBot, 2500);
 }
 
@@ -7395,7 +7541,7 @@ def discord_test():
 def discord_sample():
     cfg = load_config()
     if not dc_valid_hook(cfg.get("discord_webhook_url")):
-        return _dc_result(False, "Set the main webhook URL first")
+        return _dc_result(False, "Set the leak alerts webhook first")
     ok, detail = dc_sample(cfg)
     return _dc_result(ok, "Sample alert sent" if ok else detail)
 
@@ -7404,7 +7550,7 @@ def discord_sample():
 def discord_statusboard():
     cfg = load_config()
     if not _dc_enabled(cfg):
-        return _dc_result(False, "Turn Discord on and set the main webhook first")
+        return _dc_result(False, "Turn Discord on and set the leak alerts webhook first")
     if not cfg.get("discord_status_board", True):
         return _dc_result(False, "Live status board is switched off")
     return _dc_result(*dc_update_status_board(cfg, load_state()))
@@ -7414,7 +7560,7 @@ def discord_statusboard():
 def discord_digest():
     cfg = load_config()
     if not dc_valid_hook(cfg.get("discord_webhook_url")):
-        return _dc_result(False, "Set the main webhook URL first")
+        return _dc_result(False, "Set the leak alerts webhook first")
     ok, detail = dc_send_digest(cfg)
     return _dc_result(ok, "Digest sent" if ok else detail)
 
@@ -7477,6 +7623,12 @@ def set_site_group():
     if cfg.get("discord_group_channels"):
         _in_background(sync_group_channels)
     return jsonify({"ok": True, "channel": _slug(site_group(cfg, url))})
+
+
+@app.route("/api/discord/autosetup", methods=["POST"])
+def discord_autosetup():
+    ok, detail = auto_setup_discord(load_config())
+    return jsonify({"ok": ok, "detail": detail if ok else None, "error": None if ok else detail})
 
 
 @app.route("/api/discord/channels/sync", methods=["POST"])

@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.2.0 (2026-12-05)
+
+- ✨ Set up Discord for me (⚙ › Discord, needs the bot): creates or reuses
+  #leak-alerts, #keyword-hits, #webmon and #deadlines in a "webmon" category,
+  makes the webhooks and fills in every box. Safe to click again (reuses
+  channels and webhooks).
+- Clearer names: "Main webhook" is now "Leak alerts webhook (required)";
+  the others are Loud alerts, Health and Status board. Same settings.
+- If a webhook in a bot-made channel is deleted, webmon makes a new one in
+  the same channel instead of a duplicate channel.
+- Settings now show ✓ SAVED (or ✕ NOT SAVED) next to the settings title on
+  every change. The bottom "Saved" pop-up was hidden behind the window.
+
 ## v2.1.0 (2026-12-05)
 
 - ransomware.live all-claims feed (⚙ › ransomware.live feed › All claims):
