@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.9.1 (2026-12-05)
+
+- Deadline reminders, the countdown board, /deadlines and the dashboard card
+  no longer show the site's own countdown text (e.g. "Time remaining: 0d 17h
+  51m 55s"), which was frozen at the moment the entry was seen and looked
+  wrong once time had passed. The live countdown shows the real time left.
+
 ## v1.9.0 (2026-12-05)
 
 - Status icons: group channels and forum threads start with 🟢 while

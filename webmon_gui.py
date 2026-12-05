@@ -54,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -2509,6 +2509,23 @@ def _dl_save(data):
         json.dump(data, f, indent=2)
 
 
+_LEFT_LABEL_RE = re.compile(
+    r"[\s·|,;-]*\b(?:time\s+(?:remaining|left)|remaining|left|countdown|timer)\s*:?\s*\x00\.?", re.I)
+
+
+def clean_label(text):
+    """1.9.1: an entry's text without the site's own countdown ("Time remaining:
+    0d 17h 51m 55s"), which is frozen at the moment it was seen. Deadlines show
+    a live countdown instead."""
+    raw = text or ""
+    t = _COUNTDOWN_RE.sub("\x00", raw)
+    t = _LEFT_LABEL_RE.sub("", t)          # "Time remaining: <countdown>" goes as a whole
+    t = t.replace("\x00", "")
+    t = re.sub(r"\s{2,}", " ", t)
+    t = re.sub(r"(?:\s*[·|,;]\s*)+$", "", t).strip(" .·|,;-")
+    return t or _COUNTDOWN_RE.sub("", raw).strip(" .·|,;-") or raw.strip()
+
+
 def entry_key(url, block):
     return hashlib.sha1(f"{url}|{block}".encode("utf-8")).hexdigest()[:12]
 
@@ -2565,7 +2582,7 @@ def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
     left = due - _now_epoch()
     d = {
         "id": key + "-" + str(due), "key": key, "url": url,
-        "site": nickname_for(cfg, url), "victim": _trim(block, 300), "block": block,
+        "site": nickname_for(cfg, url), "victim": _trim(clean_label(block), 300), "block": block,
         "due": int(due), "added_by": str(added_by)[:80],
         "added_at": datetime.now().isoformat(timespec="seconds"),
         # A stage you're already inside when you start tracking isn't re-announced.
@@ -2603,7 +2620,7 @@ def _fmt_left(secs):
 
 def send_deadline_reminder(cfg, d, stage):
     due, left = d["due"], d["due"] - _now_epoch()
-    victim = d.get("victim") or ""
+    victim = clean_label(d.get("victim") or "")
     site = d.get("site") or nickname_for(cfg, d.get("url", ""))
     if stage == "passed":
         title = f"⌛ Deadline passed: {victim}"
@@ -2618,7 +2635,7 @@ def send_deadline_reminder(cfg, d, stage):
     if _dc_enabled(cfg):
         mention, allowed = _dc_mention(cfg) if stage != "24h" else ("", {"parse": []})
         embed = {"title": _trim(title, 256), "description": desc, "color": color,
-                 "fields": [{"name": "Entry", "value": _trim(_md(d.get("block") or victim), 1000)},
+                 "fields": [{"name": "Entry", "value": _trim(_md(clean_label(d.get("block") or victim)), 1000)},
                             {"name": "URL", "value": _trim(d.get("url", ""), 1000)}],
                  "timestamp": _utc_iso(), "footer": {"text": f"Tracked by {d.get('added_by', '?')} · webmon v{read_version()}"}}
         payload = {"content": (f"{mention} " if mention else "") + f"⏰ **{_md(_trim(victim, 80))}**",
@@ -3322,10 +3339,10 @@ def build_deadline_board():
     dls = list_deadlines()
     active = [d for d in dls if not d.get("done")]
     passed = [d for d in dls if d.get("done")][:10]
-    lines = [f"⏰ <t:{d['due']}:R> · **{_md(_trim(d['victim'], 70))}** · {_md(d['site'])} · <t:{d['due']}:f>"
+    lines = [f"⏰ <t:{d['due']}:R> · **{_md(_trim(clean_label(d['victim']), 70))}** · {_md(d['site'])} · <t:{d['due']}:f>"
              for d in active]
     if passed:
-        lines += ["", "**Passed**"] + [f"⌛ ~~{_md(_trim(d['victim'], 70))}~~ · {_md(d['site'])} · <t:{d['due']}:R>"
+        lines += ["", "**Passed**"] + [f"⌛ ~~{_md(_trim(clean_label(d['victim']), 70))}~~ · {_md(d['site'])} · <t:{d['due']}:R>"
                                        for d in passed]
     soon = any(d["due"] - now < 3600 for d in active)
     return {
@@ -4499,7 +4516,7 @@ def _build_bot():
         if not allowed(inter):
             return await deny(inter)
         dls = list_deadlines(include_done=False)
-        lines = [f"⏰ <t:{d['due']}:R> · **{_md(_trim(d['victim'], 70))}** · {_md(d['site'])}" for d in dls]
+        lines = [f"⏰ <t:{d['due']}:R> · **{_md(_trim(clean_label(d['victim']), 70))}** · {_md(d['site'])}" for d in dls]
         e = {"title": "⏰ Tracked deadlines", "color": DC_AMBER if dls else DC_GREY,
              "description": _trim("\n".join(lines) or "Nothing tracked. Press ⏰ on a new entry, or use /track.", 4000),
              "footer": _footer()}
@@ -6754,7 +6771,8 @@ def discord_reset():
 
 @app.route("/api/deadlines", methods=["GET"])
 def deadlines_list():
-    return jsonify({"deadlines": list_deadlines(), "now": _now_epoch()})
+    dls = [{**d, "victim": clean_label(d.get("victim"))} for d in list_deadlines()]
+    return jsonify({"deadlines": dls, "now": _now_epoch()})
 
 
 @app.route("/api/deadlines", methods=["POST"])
