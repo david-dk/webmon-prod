@@ -54,7 +54,7 @@ from flask import Flask, jsonify, render_template_string, request
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -169,6 +169,7 @@ DEFAULT_CONFIG = {
     "rlive_watch_keywords": [],           # 1.8: extra list just for the ransomware.live feed (/rlwatch)
     "rlive_poll_minutes": 30,             # 1.8: how often ransomware.live is checked (1-30)
     "rlive_country_feed": False,          # 1.8: post new victims in these countries to their own channel
+    "rlive_global_feed": False,           # 2.1: every new claim on ransomware.live -> #all-claims
     "rlive_countries": "AU",
     "discord_country_webhook_url": "",    # used only if the bot can't create the country channel
     # dev 1.39: PRIORITY sites. Second, independent escalation path. Keywords
@@ -2875,7 +2876,7 @@ def rl_interval(cfg):
 def rl_calls_estimate(cfg):
     """API calls per month at the chosen interval (keyword watch + country feed)."""
     per_poll = 0
-    if cfg.get("rlive_keyword_watch", True) or cfg.get("rlive_watch_keywords"):
+    if cfg.get("rlive_keyword_watch", True) or cfg.get("rlive_watch_keywords") or cfg.get("rlive_global_feed"):
         per_poll += 1
     if cfg.get("rlive_country_feed"):
         per_poll += len(_countries(cfg))
@@ -3031,7 +3032,8 @@ def rl_watch_keywords(cfg=None, force=False):
     cfg = cfg or load_config()
     main_on = cfg.get("rlive_keyword_watch", True) and cfg.get("keyword_alerts_enabled")
     watch = [k for k in cfg.get("rlive_watch_keywords", []) if (k or "").strip()]
-    if not rl_enabled(cfg) or not _dc_enabled(cfg) or not (main_on or watch):
+    global_on = bool(cfg.get("rlive_global_feed"))
+    if not rl_enabled(cfg) or not _dc_enabled(cfg) or not (main_on or watch or global_on):
         return 0
     st = _rl_load()
     if not force and time.time() - float(st.get("last_poll", 0)) < rl_interval(cfg) - 5:
@@ -3057,7 +3059,99 @@ def rl_watch_keywords(cfg=None, force=False):
             _safe(rl_notify_keyword, cfg, kw, v, src)
     st["alerted"] = list(seen)[-5000:]
     _rl_save(st)
+    if global_on:
+        _safe(rl_global_feed, cfg, _rl_list(data))
     return fired
+
+
+def rl_global_feed(cfg, victims):
+    """2.1: every new claim ransomware.live lists, all groups and countries,
+    posted to #all-claims. Shares the keyword watch's request (no extra calls).
+    Starts from when it's switched on (no backlog)."""
+    st = _rl_load()
+    first_run = "global_seen" not in st
+    seen = set(st.get("global_seen", []))
+    fresh = []
+    for v in victims:
+        vid = str(_v(v, "id") or f"{_v(v, 'victim')}@{_v(v, 'group')}")
+        if vid not in seen:
+            seen.add(vid)
+            fresh.append(v)
+    st["global_seen"] = list(seen)[-6000:]
+    _rl_save(st)
+    if first_run:
+        add_log("INFO", f"ransomware.live all-claims feed started: {len(fresh)} existing claims skipped (no backlog)")
+        return 0
+    if not fresh:
+        return 0
+    ch = rl_global_channel(cfg)
+    if not ch:
+        return 0
+    fresh.sort(key=lambda v: str(_v(v, "discovered")))
+    mine = set(_countries(cfg)) if cfg.get("rlive_country_feed") else set()
+    kws = [k.strip().lower() for k in list(cfg.get("keywords", [])) + list(cfg.get("rlive_watch_keywords", [])) if k and k.strip()]
+    state = load_state()
+    embeds = []
+    for v in fresh[:50]:
+        name, group = _v(v, "victim", "post_title"), _v(v, "group", "group_name")
+        cc = str(_v(v, "country")).upper()
+        text = f"{name} {_v(v, 'website')}".lower()
+        hit = any(k in text for k in kws)
+        seen_w = _seen_by_webmon(state, cfg, v)
+        bits = [f"**{_md(group)}**"]
+        if _v(v, "activity"):
+            bits.append(f"🏭 {_md(_v(v, 'activity'))}")
+        if _v(v, "website"):
+            bits.append(f"🌐 {_trim(_v(v, 'website'), 60)}")
+        desc = " · ".join(bits)
+        if hit:
+            desc = "🚨 **Matches your keyword watch**\n" + desc
+        if seen_w:
+            desc += f"\n👁️ webmon saw this on **{_md(seen_w[0])}** {_rel(seen_w[1])}"
+        e = {"title": _trim(f"{flag(cc)} {name}".strip(), 256), "description": _trim(desc, 600),
+             "color": DC_RED if hit else (DC_AMBER if cc in mine else DC_BLUE)}
+        if _v(v, "permalink"):
+            e["url"] = _v(v, "permalink")
+        if _v(v, "website"):
+            e["thumbnail"] = {"url": _favicon(str(_v(v, "website")).replace("www.", ""))}
+        embeds.append(e)
+    # 10 cards per message, a short headline on each (what your phone shows)
+    for i in range(0, len(embeds), 10):
+        chunk = embeds[i:i + 10]
+        groups = sorted({_v(v, "group", "group_name") for v in fresh[i:i + 10]})
+        head = (f"🌐 {len(chunk)} new claim{'s' if len(chunk) != 1 else ''} on ransomware.live · "
+                + ", ".join(groups[:4]) + (f" +{len(groups) - 4}" if len(groups) > 4 else ""))
+        _dc_post_to(cfg, ch, {"content": _trim(head, 300), "embeds": chunk})
+    if len(fresh) > 50:
+        _dc_post_to(cfg, ch, {"content": f"…and {len(fresh) - 50} more. See https://www.ransomware.live"})
+    return len(fresh)
+
+
+def rl_global_channel(cfg):
+    """#all-claims made by the bot in the ransomware.live category; else the fallback webhook."""
+    ent = (_dc_load_rt().get("country_channels") or {}).get("_global")
+    if ent and not ent.get("archived"):
+        return ent
+    if _bot_can_manage(cfg):
+        gid, err = _guild_id(cfg)
+        if gid:
+            with _gc_lock:
+                cat, err = _category(cfg, gid, COUNTRY_CATEGORY)
+                if cat:
+                    ent, err = _make_channel(cfg, gid, cat, "all-claims",
+                                             "Every new claim ransomware.live lists, all groups and countries (webmon)")
+                    if ent:
+                        rt = _dc_load_rt()
+                        rt.setdefault("country_channels", {})["_global"] = ent
+                        _dc_save_rt(rt)
+                        _dc_post_to(cfg, ent, {"content": "🌐 Every new claim on ransomware.live will post here, "
+                                                          f"checked every {rl_interval(cfg) // 60} min. Starts with the "
+                                                          "next new claim (no backlog). 🚨 = keyword match, amber = "
+                                                          "your country channels, 👁️ = webmon already saw it."})
+                        return ent
+        add_log("WARN", f"Couldn't create #all-claims: {err}")
+    hook = (cfg.get("discord_country_webhook_url") or "").strip()
+    return {"webhook_url": hook} if dc_valid_hook(hook) else None
 
 
 def rl_notify_keyword(cfg, kw, v, src="main"):
@@ -3451,6 +3545,8 @@ def ensure_country_channels(cfg=None):
     """1.9: make each country's channel as soon as it's switched on (with a hello),
     and move channels for countries you've removed into Archive."""
     cfg = cfg or load_config()
+    if rl_enabled(cfg) and cfg.get("rlive_global_feed") and _dc_enabled(cfg):
+        _safe(rl_global_channel, cfg)              # 2.1: #all-claims straight away
     if not (rl_enabled(cfg) and cfg.get("rlive_country_feed") and _dc_enabled(cfg)):
         return 0
     made = 0
@@ -6031,6 +6127,13 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     </div>
                 </div>
 
+                <div class="sub">All claims</div>
+                <label class="toggle" style="margin-bottom:12px;">
+                    <input type="checkbox" data-cfg="rlive_global_feed" onchange="rlEstimate()">
+                    <div><div class="toggle-title">🌐 Post every new claim to #all-claims</div>
+                    <div class="toggle-hint">A catch-all: every new victim ransomware.live lists, every group and country, 10 to a message. No extra API calls. 🚨 marks keyword matches, amber marks your country channels, 👁️ means webmon already saw it. Can be busy: mute the channel if you only want to scroll it.</div></div>
+                </label>
+
                 <div class="sub">ransomware.live watch list</div>
                 <div class="form-hint" style="margin:0 0 10px;">Names checked only against ransomware.live, separate from Keyword Watch. Hits go to #rl-watch. Also managed in Discord with <code>/rlwatch add</code>.</div>
                 <div class="form-row" style="margin-bottom:10px;">
@@ -6716,7 +6819,7 @@ function rlEstimate() {
     const mins = parseInt(document.querySelector('[data-cfg="rlive_poll_minutes"]').value || '30', 10);
     const countries = (document.querySelector('[data-cfg="rlive_countries"]').value || '').split(/[,\s]+/).filter(Boolean).length;
     const feed = document.querySelector('[data-cfg="rlive_country_feed"]').checked;
-    const perPoll = 1 + (feed ? countries : 0);
+    const perPoll = 1 + (feed ? countries : 0);   // all-claims shares the first call
     const month = Math.round(perPoll * 30 * 1440 / mins);
     const over = month > 500000;
     el.innerHTML = `About <b>${month.toLocaleString()}</b> calls a month (${perPoll} per check). Fair use is about 500,000 a month.`
@@ -7091,7 +7194,8 @@ def update_config():
     if bot_keys_changed:
         # 1.6: token / server / on-off changed: (re)start or stop the bot to match.
         _in_background(restart_bot if cfg.get("discord_bot_enabled") else stop_bot)
-    if any(k in data for k in ("rlive_country_feed", "rlive_countries", "rlive_enabled", "rlive_api_key")):
+    if any(k in data for k in ("rlive_country_feed", "rlive_countries", "rlive_enabled", "rlive_api_key",
+                               "rlive_global_feed")):
         _in_background(ensure_country_channels)
     if any(k in data for k in ("discord_channel_icons", "discord_channel_down_icon", "discord_group_channels")):
         _in_background(refresh_discord_names)

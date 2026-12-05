@@ -152,6 +152,8 @@ Messages** (pinning the countdown board), then **Save Changes**.
 3. Optional: tick **Post new victims in these countries to their own
    channel** (AU is filled in) and pick how often to check (1 to 30 minutes).
    The bot creates #australia in a **ransomware.live** category.
+4. Optional: tick **Post every new claim to #all-claims** for a catch-all of
+   every new claim, all groups and countries.
 
 ## What each alert looks like
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.1.0 (2026-12-05)
+
+- ransomware.live all-claims feed (⚙ › ransomware.live feed › All claims):
+  every new claim ransomware.live lists, every group and country, posts to
+  #all-claims, 10 to a message. Uses the same request as the keyword watch,
+  so no extra API calls. 🚨 marks keyword matches, amber marks your country
+  channels, 👁️ means webmon already saw the victim. No backlog.
+
 ## v2.0.0 (2026-12-05)
 
 Smarter Discord alerts (detection is unchanged; this is how changes are shown):
