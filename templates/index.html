@@ -1,0 +1,1789 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="webmon">
+<meta name="theme-color" content="#0a0a0f">
+<title>DKrypt // webmon<!--ENV_TITLE--></title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%230a0a0f'/%3E%3Ccircle%20cx='16'%20cy='16'%20r='9'%20fill='none'%20stroke='%2300ff88'%20stroke-width='2'/%3E%3Ccircle%20cx='16'%20cy='16'%20r='3.2'%20fill='%2300ff88'/%3E%3C/svg%3E">
+<style>
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+    --bg: #0a0a0f;
+    --bg2: #12121a;
+    --bg3: #1a1a25;
+    --border: #2a2a3a;
+    --text: #e0e0e8;
+    --text-dim: #6a6a80;
+    --green: #00ff88;
+    --green-dim: #00ff8833;
+    --red: #ff3366;
+    --red-dim: #ff336633;
+    --yellow: #ffaa00;
+    --yellow-dim: #ffaa0033;
+    --blue: #00aaff;
+    --blue-dim: #00aaff22;
+    --purple: #aa66ff;
+}
+
+body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'JetBrains Mono', monospace;
+    min-height: 100vh;
+    overflow-x: hidden;
+}
+
+body::after {
+    content: '';
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.03) 4px);
+    pointer-events: none;
+    z-index: 9999;
+}
+
+.app { max-width: 1100px; margin: 0 auto; padding: 20px; }
+
+.header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 20px 0 30px; border-bottom: 1px solid var(--border); margin-bottom: 30px;
+}
+
+.logo { font-size: 24px; font-weight: 700; letter-spacing: 4px; color: var(--green);
+    text-shadow: 0 0 20px var(--green-dim), 0 0 40px var(--green-dim); display:flex; align-items:center; gap:10px; }
+.logo span { color: var(--text-dim); font-weight: 300; }
+
+.dev-badge {
+    font-size: 10px; font-weight: 700; letter-spacing: 2px;
+    color: var(--purple); border: 1px solid var(--purple);
+    border-radius: 4px; padding: 3px 8px; text-shadow: none;
+    background: #aa66ff22;
+}
+.ver { font-size: 10px; color: var(--text-dim); letter-spacing: 1px; font-weight: 400; }
+
+.status-badge {
+    display: flex; align-items: center; gap: 8px; padding: 8px 16px;
+    border-radius: 4px; font-size: 12px; font-weight: 600; letter-spacing: 2px; text-transform: uppercase;
+}
+.status-badge.running { background: var(--green-dim); color: var(--green); border: 1px solid var(--green); }
+.status-badge.stopped { background: var(--red-dim); color: var(--red); border: 1px solid var(--red); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: pulse 2s infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+.grid-full { grid-column: 1 / -1; }
+/* 1.5.1: settings cards in a 2x2 grid; cards in a row match height and the
+   action button sits at the bottom of each card */
+.card-fill { display: flex; flex-direction: column; }
+.card-fill .card-body { flex: 1; display: flex; flex-direction: column; }
+.card-fill .card-body > .btn:last-child { margin-top: auto; }
+.card-note { font-size: 11px; line-height: 1.6; color: var(--text-dim); letter-spacing: 1px; margin-bottom: 14px; }
+
+.card { background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.card-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 18px; border-bottom: 1px solid var(--border); background: var(--bg3);
+}
+.card-title { font-size: 11px; font-weight: 600; letter-spacing: 3px; text-transform: uppercase; color: var(--text-dim); }
+.card-body { padding: 18px; }
+
+.form-group { margin-bottom: 16px; }
+.form-label { display: block; font-size: 10px; font-weight: 600; letter-spacing: 2px; text-transform: uppercase; color: var(--text-dim); margin-bottom: 6px; }
+.form-input, .form-select {
+    width: 100%; padding: 10px 14px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 4px; color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 13px;
+    outline: none; transition: border-color 0.2s;
+}
+.form-input:focus, .form-select:focus { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-dim); }
+.form-input::placeholder { color: var(--text-dim); opacity: 0.5; }
+.form-row { display: flex; gap: 12px; align-items: flex-end; }
+.form-row .form-group { flex: 1; margin-bottom: 0; }
+
+.btn {
+    padding: 10px 20px; border: 1px solid var(--border); border-radius: 4px;
+    font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; letter-spacing: 2px;
+    text-transform: uppercase; cursor: pointer; transition: all 0.2s; outline: none; white-space: nowrap;
+    background: transparent;   /* 1.6: no browser-grey default on plain buttons (e.g. the update check) */
+}
+.btn-green { background: var(--green-dim); color: var(--green); border-color: var(--green); }
+.btn-green:hover { background: var(--green); color: var(--bg); }
+.btn-red { background: var(--red-dim); color: var(--red); border-color: var(--red); }
+.btn-red:hover { background: var(--red); color: #fff; }
+.btn-blue { background: var(--blue-dim); color: var(--blue); border-color: var(--blue); }
+.btn-blue:hover { background: var(--blue); color: var(--bg); }
+.btn-yellow { background: var(--yellow-dim); color: var(--yellow); border-color: var(--yellow); }
+.btn-yellow:hover { background: var(--yellow); color: var(--bg); }
+.btn-sm { padding: 6px 12px; font-size: 10px; }
+.btn-group { display: flex; gap: 10px; margin-top: 16px; }
+
+.url-list { list-style: none; }
+.drag-handle {
+    cursor: grab; color: var(--text-dim); font-size: 16px; padding: 0 4px;
+    user-select: none; letter-spacing: -3px; line-height: 1;
+}
+.drag-handle:hover { color: var(--green); }
+.url-item.dragging { opacity: 0.4; }
+.url-item.drop-before { box-shadow: inset 0 2px 0 var(--green); }
+.url-item.drop-after { box-shadow: inset 0 -2px 0 var(--green); }
+.url-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 14px; border-bottom: 1px solid var(--border); transition: background 0.15s; gap: 10px;
+}
+.url-item:last-child { border-bottom: none; }
+.url-item:hover { background: var(--bg3); }
+.url-item.paused { opacity: 0.55; }
+.url-info { flex: 1; min-width: 0; }
+.url-nick { font-size: 13px; color: var(--purple); font-weight: 600; letter-spacing: 1px; }
+.url-nick.unnamed { color: var(--text-dim); font-style: italic; font-weight: 400; }
+.url-text { font-size: 12px; color: var(--green); word-break: break-all; margin-top: 2px; }
+.url-meta { font-size: 10px; color: var(--text-dim); margin-top: 4px; letter-spacing: 1px; }
+.url-status {
+    display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 9px; font-weight: 600;
+    letter-spacing: 1px; text-transform: uppercase; margin-right: 8px;
+}
+.url-status.ok { background: var(--green-dim); color: var(--green); }
+.url-status.changed { background: var(--yellow-dim); color: var(--yellow); }
+.url-status.error { background: var(--red-dim); color: var(--red); }
+.url-status.baseline { background: var(--blue-dim); color: var(--blue); }
+.url-status.pending { background: var(--bg3); color: var(--text-dim); }
+.url-status.paused { background: var(--bg3); color: var(--text-dim); }
+.url-status.priority { background: var(--red-dim); color: var(--red); border: 1px solid var(--red); }
+.url-status.api { background: var(--blue-dim); color: var(--blue); }
+.url-actions { display: flex; gap: 8px; flex-shrink: 0; justify-content: flex-end; }
+/* 1.5: fixed button widths so rows line up whatever the labels say */
+.url-actions .btn { height: 32px; padding: 0; text-align: center; display: inline-flex; align-items: center; justify-content: center; }
+/* 1.5.4: breathing room between address, uptime strip and buttons */
+.url-item { gap: 28px; }
+.url-item .drag-handle { margin-right: -16px; }
+/* 1.5.3: icon-only site buttons, 32px squares, labels on hover */
+.url-actions .btn { width: 32px; }
+.url-actions .btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.url-actions .btn-nick { background: #aa66ff1a; color: var(--purple); border-color: var(--purple); }
+.url-actions .btn-nick:hover { background: var(--purple); color: var(--bg); }
+.url-actions .btn-prio:not(.btn-red) { background: var(--bg3); color: #8a8aa0; border-color: #3a3a4a; }
+.url-actions .btn-prio:not(.btn-red):hover { border-color: var(--red); color: var(--red); }
+.url-actions .btn-prio.btn-red svg { fill: currentColor; }
+.url-actions .btn-del { background: #ff33661a; border-color: #ff336680; }
+.url-item.paused { opacity: 1; }
+.url-item.paused .url-info, .url-item.paused .uptime,
+.url-item.paused .url-actions .btn:not(.btn-pause) { opacity: 0.5; }
+/* 1.5: uptime strip, last UPTIME_CHECKS checks, oldest left */
+.uptime { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.uptime-bars { display: flex; gap: 2px; }
+.uptime-bars span { width: 8px; height: 20px; border-radius: 1px; background: var(--border); }
+.uptime-bars span.up { background: var(--green); }
+.uptime-bars span.down { background: var(--red); }
+.url-item.paused .uptime-bars span.up, .url-item.paused .uptime-bars span.down { background: #3a3a4a; }
+.uptime-count { font-size: 9px; letter-spacing: 1px; color: var(--text-dim); }
+.uptime-count b { font-weight: 700; }
+
+.log-container { height: 300px; overflow-y: auto; background: var(--bg); border-radius: 4px; padding: 12px; font-size: 12px; line-height: 1.8; }
+.log-container::-webkit-scrollbar, .preview-container::-webkit-scrollbar, .modal-body::-webkit-scrollbar { width: 6px; }
+.log-container::-webkit-scrollbar-thumb, .preview-container::-webkit-scrollbar-thumb, .modal-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+.log-line { white-space: pre-wrap; word-break: break-all; }
+.log-ts { color: var(--text-dim); }
+.log-INFO { color: var(--blue); }
+.log-WARN { color: var(--yellow); }
+.log-ERROR { color: var(--red); }
+.log-ALERT { color: var(--green); font-weight: 700; text-shadow: 0 0 10px var(--green-dim); }
+
+.toast {
+    position: fixed; bottom: 30px; right: 30px; padding: 14px 24px; border-radius: 4px;
+    font-size: 12px; font-weight: 500; letter-spacing: 1px; z-index: 10010;
+    animation: slideIn 0.3s ease; border: 1px solid;
+}
+.toast.success { background: var(--green-dim); color: var(--green); border-color: var(--green); }
+.toast.error { background: var(--red-dim); color: var(--red); border-color: var(--red); }
+@keyframes slideIn { from { transform: translateX(100px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+
+.empty-state { text-align: center; padding: 40px 20px; color: var(--text-dim); font-size: 12px; letter-spacing: 1px; }
+.empty-state .icon { font-size: 32px; margin-bottom: 12px; }
+
+/* Screenshot gallery */
+.gallery { display: grid; gap: 14px; }
+.tile {
+    background: #0d0d12; border: 1px solid var(--border); border-radius: 5px; overflow: hidden;
+    cursor: pointer; transition: border-color 0.15s, transform 0.1s; display: flex; flex-direction: column;
+}
+.tile:hover { border-color: var(--green); transform: translateY(-2px); }
+.tile-label {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; background: var(--bg3); border-bottom: 1px solid var(--border);
+}
+.tile-nick { font-size: 11px; font-weight: 600; letter-spacing: 1px; color: var(--purple); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile-shot { width: 100%; height: 180px; object-fit: cover; object-position: top; display: block; background: #0d0d12; }
+.tile.single .tile-shot { height: 420px; object-fit: contain; }
+.tile-noshot { height: 180px; display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 11px; }
+.tile.single .tile-noshot { height: 420px; }
+/* 1.5.2: paused sites sit in a small, greyed row under the active gallery */
+.gallery-paused-wrap { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.gallery-paused-title { font-size: 10px; font-weight: 600; letter-spacing: 2px; color: var(--text-dim); margin-bottom: 10px; }
+.gallery-paused { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.tile.mini .tile-label { padding: 5px 8px; }
+.tile.mini .tile-nick { font-size: 10px; color: var(--text-dim); }
+.tile.mini .tile-date { font-size: 9px; color: var(--text-dim); letter-spacing: 1px; white-space: nowrap; }
+.tile.mini .tile-shot, .tile.mini .tile-noshot { height: 90px; }
+.tile.mini .tile-shot { filter: grayscale(1); opacity: 0.45; transition: opacity 0.15s; }
+.tile.mini:hover { border-color: var(--text-dim); }
+.tile.mini:hover .tile-shot { opacity: 0.8; }
+
+/* Modal */
+.modal-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 10001;
+    display: none; align-items: center; justify-content: center; padding: 30px;
+}
+.modal-overlay.open { display: flex; }
+/* 2.2: unmistakable save feedback in the settings header */
+.saved-pill { display: inline-block; margin-left: 12px; padding: 3px 10px; border-radius: 12px; font-size: 10px;
+    letter-spacing: 1.5px; opacity: 0; transform: translateY(-2px); transition: opacity .25s, transform .25s; vertical-align: middle; }
+.saved-pill.show { opacity: 1; transform: none; }
+.saved-pill.ok { background: var(--green-dim); color: var(--green); border: 1px solid var(--green); }
+.saved-pill.bad { background: var(--red-dim); color: var(--red); border: 1px solid var(--red); }
+.saved-pill.busy { background: var(--bg3); color: var(--text-dim); border: 1px solid var(--border); }
+/* 1.7: deadlines */
+.dl-item { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--border); }
+.dl-item:last-child { border-bottom: none; }
+.dl-left { font-size: 15px; font-weight: 700; color: var(--yellow); min-width: 128px; font-variant-numeric: tabular-nums; }
+.dl-item.soon .dl-left { color: var(--red); }
+.dl-item.done { opacity: .5; }
+.dl-item.done .dl-left { color: var(--text-dim); }
+.dl-info { flex: 1; min-width: 0; }
+.dl-victim { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-meta { font-size: 10px; color: var(--text-dim); letter-spacing: 1px; margin-top: 3px; }
+.dl-empty { font-size: 11px; color: var(--text-dim); padding: 12px 0; letter-spacing: .5px; }
+.diff-line.diff-add { display: flex; gap: 8px; align-items: flex-start; }
+.diff-line .dl-txt { flex: 1; }
+.track-btn { background: none; border: 1px solid #ffaa0066; color: var(--yellow); border-radius: 3px; cursor: pointer;
+    font-size: 12px; padding: 1px 6px; line-height: 1.5; flex-shrink: 0; opacity: .55; }
+.track-btn:hover { opacity: 1; background: var(--yellow-dim); }
+.track-btn.on { opacity: 1; background: var(--yellow); color: var(--bg); border-color: var(--yellow); }
+/* 1.6.1: settings popup */
+.btn-gear { font-size: 16px; padding: 7px 13px; letter-spacing: 0; }
+.settings-modal { height: 88vh; }
+.set-tabs { display: flex; gap: 2px; padding: 0 12px; background: var(--bg3); border-bottom: 1px solid var(--border);
+    overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
+.set-tabs::-webkit-scrollbar { display: none; }
+.set-tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-dim); cursor: pointer;
+    font-family: 'JetBrains Mono', monospace; font-size: 10px; font-weight: 600; letter-spacing: 2px;
+    text-transform: uppercase; padding: 12px 12px 10px; white-space: nowrap; display: flex; align-items: center; gap: 7px; }
+.set-tab:hover { color: var(--text); }
+.set-tab.active { color: var(--green); border-bottom-color: var(--green); }
+.set-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border); flex-shrink: 0; }
+.set-dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
+.set-body { flex: 1; padding: 16px; }
+.set-pane { display: none; }
+.set-pane.active { display: block; }
+.set-pane > .card { border-color: var(--border); }
+.modal {
+    background: var(--bg2); border: 1px solid var(--green); border-radius: 6px;
+    width: 100%; max-width: 900px; max-height: 88vh; display: flex; flex-direction: column;
+    box-shadow: 0 0 40px var(--green-dim);
+}
+.modal-header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border); background: var(--bg3); }
+.modal-title { font-size: 13px; font-weight: 600; letter-spacing: 2px; color: var(--purple); }
+.modal-close { cursor: pointer; color: var(--text-dim); font-size: 18px; background: none; border: none; }
+.modal-close:hover { color: var(--red); }
+.modal-body { padding: 18px; overflow-y: auto; }
+.modal-shot { width: 100%; border: 1px solid var(--border); border-radius: 4px; margin-bottom: 18px; }
+/* 1.5.6: screenshots from the last few changes, side by side */
+.shot-hist { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 18px; }
+.shot-hist a { display: block; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: #0d0d12; text-decoration: none; }
+.shot-hist a:hover { border-color: var(--green); }
+.shot-hist img { width: 100%; height: 260px; object-fit: cover; object-position: top; display: block; }
+.shot-hist span { display: block; padding: 6px 8px; font-size: 10px; letter-spacing: 1px; color: var(--text-dim); background: var(--bg3); }
+.shot-hist span.now { color: var(--green); }
+@media (max-width: 768px) { .shot-hist { grid-template-columns: 1fr; } }
+/* 1.5.6: header buttons look like every other button (no logo glow/size) */
+.logo .btn { text-shadow: none; }
+
+.diff-block { margin-bottom: 18px; }
+.diff-title { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--text-dim); margin-bottom: 8px; }
+.diff-line { font-size: 12px; line-height: 1.6; padding: 6px 10px; border-radius: 3px; margin-bottom: 4px; word-break: break-word; }
+.diff-add { background: var(--green-dim); color: var(--green); border-left: 2px solid var(--green); }
+.diff-rem { background: var(--red-dim); color: var(--red); border-left: 2px solid var(--red); text-decoration: line-through; opacity: 0.8; }
+.hist-entry { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.hist-ts { font-size: 10px; color: var(--text-dim); letter-spacing: 1px; margin-bottom: 6px; }
+
+.controls { display: flex; gap: 10px; align-items: center; }
+
+/* 1.6: Discord cards */
+:root { --discord: #5865f2; --discord-dim: #5865f233; }
+.card.discord-card { border-color: #5865f266; }
+.sub { font-size: 10px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase; color: #aab2ff;
+    margin: 22px 0 12px; padding-bottom: 6px; border-bottom: 1px dashed var(--border); }
+.sub:first-child { margin-top: 0; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.form-hint { font-size: 10px; color: var(--text-dim); margin-top: 5px; line-height: 1.5; letter-spacing: .3px; }
+.form-textarea { width: 100%; min-height: 120px; resize: vertical; padding: 10px 14px; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 4px; color: var(--text); outline: none;
+    font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.6; }
+.form-textarea:focus { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-dim); }
+.form-input.good { border-color: #00ff8866; }
+.form-input.bad { border-color: var(--red); }
+.toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; }
+.toggle { display: flex; gap: 12px; align-items: flex-start; padding: 11px 12px; cursor: pointer;
+    border: 1px solid var(--border); border-radius: 4px; background: var(--bg); transition: border-color .15s; }
+.toggle:hover { border-color: #5865f2aa; }
+.toggle input[type=checkbox] { margin-top: 2px; accent-color: var(--green); width: 15px; height: 15px; flex-shrink: 0; }
+.toggle-title { font-size: 12px; font-weight: 600; color: var(--text); }
+.toggle-hint { font-size: 10px; color: var(--text-dim); margin-top: 3px; line-height: 1.5; }
+.toggle input[type=number] { width: 58px; padding: 3px 6px; margin: 0 3px; font-size: 11px; background: var(--bg2);
+    color: var(--text); border: 1px solid var(--border); border-radius: 3px; font-family: inherit; }
+.btn-discord { background: var(--discord-dim); color: #c4caff; border-color: var(--discord); }
+.btn-discord:hover { background: var(--discord); color: #fff; }
+.btn-ghost { color: var(--text-dim); border-color: var(--border); background: none; }
+.btn-ghost:hover { color: var(--text); border-color: var(--text-dim); }
+a.btn { text-decoration: none; display: inline-block; text-align: center; }
+.btn.disabled { opacity: .35; pointer-events: none; }
+.btn-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+.callout { font-size: 11px; line-height: 1.7; color: var(--text-dim); background: var(--bg); border: 1px solid var(--border);
+    border-left: 3px solid var(--discord); border-radius: 4px; padding: 10px 14px; margin-bottom: 16px; }
+.callout code { color: #c4caff; }
+.url-status.online { background: var(--green-dim); color: var(--green); }
+.url-status.starting { background: var(--blue-dim); color: var(--blue); }
+.url-status.stopped, .url-status.missing { background: var(--bg3); color: var(--text-dim); }
+
+@media (max-width: 768px) {
+    .grid, .two-col { grid-template-columns: 1fr; }
+    .header { flex-direction: column; gap: 16px; }
+}
+
+#kwList { display:flex !important; flex-wrap:wrap; gap:6px; list-style:none; padding:0; }
+#kwList .empty-state { width:100%; }
+.kw-chip { display:inline-flex; align-items:center; gap:4px; padding:3px 4px 3px 10px; border:1px solid var(--border); border-radius:999px; font-size:12px; color:var(--red); line-height:1.4; }
+.kw-chip.fired { border-color:var(--red); background:rgba(255,60,60,0.12); }
+.kw-chip .kw-x { background:none; border:none; color:var(--text-dim); cursor:pointer; font-size:11px; padding:0 4px; }
+.kw-chip .kw-x:hover { color:var(--red); }
+
+/* Phones: tighter spacing, bigger tap targets, full-screen site detail */
+@media (max-width: 640px) {
+    .app { padding: 12px; }
+    .header { padding: 10px 0 16px; margin-bottom: 16px; gap: 10px; }
+    .logo { font-size: 18px; letter-spacing: 2px; flex-wrap: wrap; }
+    .controls { width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    .status-badge { padding: 6px 10px; font-size: 10px; letter-spacing: 1px; }
+    .grid { gap: 14px; }
+    .card-header { padding: 10px 12px; flex-wrap: wrap; gap: 8px; }
+    .card-header > div { width: 100%; }
+    .card-body { padding: 12px; }
+    .form-row { flex-direction: column; align-items: stretch; gap: 8px; }
+    .form-row .btn { width: 100%; padding: 12px; }
+    .form-input, .form-select { font-size: 16px; }
+    .url-item { flex-wrap: wrap; padding: 10px 4px; gap: 10px; }
+    .url-item .drag-handle { margin-right: 0; }
+    .url-info { flex: 1 1 calc(100% - 40px); }
+    .url-actions { width: 100%; justify-content: flex-end; }
+    .url-actions .btn { height: 40px; width: 40px; }
+    .uptime { width: 100%; }
+    .dl-item { flex-wrap: wrap; }
+    .dl-left { min-width: 0; width: 100%; }
+    .btn-check .btn-lbl { display: none; }
+    .controls .btn { padding: 8px 12px; }
+    .btn-gear { font-size: 13px; padding: 8px 12px; }
+    #settingsModal { padding: 0; }
+    .settings-modal { height: 100%; max-height: 100dvh; max-width: none; border-radius: 0; border: none; }
+    .set-tab { padding: 14px 12px 12px; }
+    .set-body { padding: 10px; }
+    .drag-handle { font-size: 20px; padding: 6px; }
+    .url-text { font-size: 11px; }
+    .url-meta { line-height: 1.9; }
+    #galleryFilter { width: 100% !important; }
+    .gallery { grid-template-columns: 1fr 1fr !important; gap: 10px; }
+    .tile-shot, .tile-noshot { height: 140px; }
+    .tile.single .tile-shot, .tile.single .tile-noshot { height: 300px; }
+    .gallery-paused { grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .tile.mini .tile-shot, .tile.mini .tile-noshot { height: 70px; }
+    .tile.mini .tile-date { display: none; }
+    .modal-overlay { padding: 0; align-items: stretch; }
+    .modal { max-width: none; max-height: 100vh; height: 100%; border-radius: 0; border: none; }
+    .modal-close { font-size: 28px; padding: 4px 12px; }
+    .log-container { height: 240px; font-size: 11px; }
+    .toast { left: 12px; right: 12px; bottom: 16px; text-align: center; }
+    body::after { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+    <!-- Header -->
+    <div class="header">
+        <div class="logo">
+            DKrypt<span> webmon_</span>
+            <!--ENV_BADGE-->
+            <span class="ver" id="verText"></span>
+            <button id="updateBtn" class="btn btn-sm btn-green" style="display:none;" onclick="applyUpdate()">UPDATE</button>
+            <button id="checkUpdBtn" class="btn btn-sm btn-ghost" onclick="checkUpdateNow()" title="Check GitHub for updates now">⟳</button>
+        </div>
+        <div class="controls">
+            <div id="torBadge" class="status-badge stopped" style="cursor:pointer;" onclick="startTor()" title="Click to restart Tor">
+                <div class="status-dot"></div><span id="torText">TOR</span>
+            </div>
+            <div id="statusBadge" class="status-badge stopped">
+                <div class="status-dot"></div><span id="statusText">STOPPED</span>
+            </div>
+            <button id="toggleBtn" class="btn btn-green" onclick="toggleMonitor()">START</button>
+            <button class="btn btn-blue btn-check" onclick="checkNow()" title="Check every active site now" aria-label="Check now">⟳<span class="btn-lbl"> CHECK</span></button>
+            <button class="btn btn-ghost btn-gear" onclick="openSettings()" title="Settings" aria-label="Settings">⚙</button>
+        </div>
+    </div>
+
+    <div class="grid">
+        <!-- Screenshot Gallery Card -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <span class="card-title">› Screenshot Gallery</span>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <input type="text" id="galleryFilter" class="form-input" placeholder="filter by nickname / status" style="width:240px;padding:5px 10px;font-size:11px;" oninput="renderGallery()">
+                    <button class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="loadConfig()">⟳</button>
+                </div>
+            </div>
+            <div class="card-body">
+                <div class="gallery" id="gallery">
+                    <div class="empty-state"><div class="icon">◉</div>No screenshots yet, run a check first</div>
+                </div>
+                <div class="gallery-paused-wrap" id="galleryPausedWrap" style="display:none;">
+                    <div class="gallery-paused-title">› PAUSED</div>
+                    <div class="gallery-paused" id="galleryPaused"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- URLs Card -->
+        <!-- Deadlines (1.7) -->
+        <div class="card grid-full" id="deadlinesCard">
+            <div class="card-header">
+                <span class="card-title">› ⏰ Deadlines</span>
+                <span class="card-title" id="dlCount" style="color:var(--yellow);"></span>
+            </div>
+            <div class="card-body" style="padding:6px 18px;">
+                <ul class="url-list" id="dlList"></ul>
+            </div>
+        </div>
+
+        <div class="card grid-full">
+            <div class="card-header">
+                <span class="card-title">› Monitored Sites <span style="color:var(--text-dim);font-size:10px;letter-spacing:1px;text-transform:none;">drag ⋮⋮ to reorder</span></span>
+                <span class="card-title" id="urlCount" style="color:var(--green);">0 sites</span>
+            </div>
+            <div class="card-body">
+                <div class="form-row" style="margin-bottom:16px;">
+                    <div class="form-group" style="flex:2;">
+                        <input type="text" id="newUrl" class="form-input" placeholder="http://example.onion/page">
+                    </div>
+                    <div class="form-group" style="flex:1;">
+                        <input type="text" id="newNick" class="form-input" placeholder="nickname (optional)">
+                    </div>
+                    <button class="btn btn-green btn-sm" onclick="addUrl()">+ ADD</button>
+                </div>
+                <ul class="url-list" id="urlList">
+                    <li class="empty-state"><div class="icon">◎</div>No sites added yet</li>
+                </ul>
+            </div>
+        </div>
+
+        <!-- Log Card -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <span class="card-title">› Live Log</span>
+                <button class="btn btn-sm" style="color:var(--text-dim);border-color:var(--border);" onclick="clearLog()">CLEAR</button>
+            </div>
+            <div class="card-body" style="padding:0;">
+                <div class="log-container" id="logContainer">
+                    <div class="empty-state"><div class="icon">▸</div>Waiting for events…</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Settings popup (1.6.1) -->
+<div class="modal-overlay" id="settingsModal" onclick="if(event.target===this)closeSettings()">
+    <div class="modal settings-modal" role="dialog" aria-label="Settings">
+        <div class="modal-header">
+            <span class="modal-title">⚙ SETTINGS <span id="savedPill" class="saved-pill" aria-live="polite"></span></span>
+            <button class="modal-close" onclick="closeSettings()" aria-label="Close settings">✕</button>
+        </div>
+        <div class="set-tabs" id="setTabs">
+            <button class="set-tab" data-pane="general" onclick="showPane('general')">General</button>
+            <button class="set-tab" data-pane="telegram" onclick="showPane('telegram')"><span class="set-dot" data-flag="telegram_enabled"></span>Telegram</button>
+            <button class="set-tab" data-pane="keywords" onclick="showPane('keywords')"><span class="set-dot" data-flag="keyword_alerts_enabled"></span>Keywords</button>
+            <button class="set-tab" data-pane="ha" onclick="showPane('ha')"><span class="set-dot" data-flag="ha_webhook_enabled"></span>Home Assistant</button>
+            <button class="set-tab" data-pane="discord" onclick="showPane('discord')"><span class="set-dot" data-flag="discord_enabled"></span>Discord</button>
+            <button class="set-tab" data-pane="bot" onclick="showPane('bot')"><span class="set-dot" data-flag="discord_bot_enabled"></span>Discord Bot</button>
+            <button class="set-tab" data-pane="rlive" onclick="showPane('rlive')"><span class="set-dot" data-flag="rlive_enabled"></span>ransomware.live feed</button>
+        </div>
+        <div class="modal-body set-body">
+            <div class="set-pane" data-pane="general">
+        <!-- Frequency Card -->
+        <div class="card">
+            <div class="card-header"><span class="card-title">› Check Frequency</span></div>
+            <div class="card-body">
+                <div class="form-group">
+                    <label class="form-label">Interval</label>
+                    <select id="interval" class="form-select" onchange="updateInterval()">
+                        <option value="300">Every 5 minutes</option>
+                        <option value="600">Every 10 minutes</option>
+                        <option value="900">Every 15 minutes</option>
+                        <option value="1800" selected>Every 30 minutes</option>
+                        <option value="3600">Every 1 hour</option>
+                        <option value="7200">Every 2 hours</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Compare Mode</label>
+                    <select id="textOnly" class="form-select" onchange="updateTextOnly()">
+                        <option value="true">Text content only</option>
+                        <option value="false">Full HTML source</option>
+                    </select>
+                </div>
+                <button class="btn btn-blue btn-sm" onclick="checkNow()" style="width:100%;">⟳ CHECK NOW</button>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="telegram">
+        <!-- Telegram Card -->
+        <div class="card">
+            <div class="card-header">
+                <span class="card-title">› Telegram Alerts</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" id="tgEnabled" onchange="updateTelegram()">
+                    <span class="card-title" style="color:var(--green);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <div class="form-group">
+                    <label class="form-label">Bot Token</label>
+                    <input type="password" id="tgToken" class="form-input" placeholder="123456:ABC-DEF..." onchange="updateTelegram()">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Chat ID</label>
+                    <input type="text" id="tgChatId" class="form-input" placeholder="1234567890" onchange="updateTelegram()">
+                </div>
+                <button class="btn btn-yellow btn-sm" onclick="testTelegram()" style="width:100%;">⚡ SEND TEST MESSAGE</button>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="keywords">
+        <!-- Keyword Watch Card -->
+        <div class="card">
+            <div class="card-header">
+                <span class="card-title" style="cursor:help;" title="Keyword matches are always priority alerts: sent to the keyword channel and to Home Assistant, once per keyword per site.">› 🚨 Keyword Watch <span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid var(--text-dim);border-radius:50%;font-size:9px;letter-spacing:0;margin-left:6px;">i</span></span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" id="kwEnabled" onchange="updateKeywordCfg()">
+                    <span class="card-title" style="color:var(--red);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <div class="form-group">
+                    <label class="form-label">Keyword Chat ID (don't mute this one)</label>
+                    <input type="text" id="kwChatId" class="form-input" placeholder="-1001234567890" onchange="updateKeywordCfg()">
+                </div>
+                <div class="form-row" style="margin-bottom:16px;">
+                    <div class="form-group">
+                        <input type="text" id="newKeyword" class="form-input" placeholder="company name or domain (case-insensitive)">
+                    </div>
+                    <button class="btn btn-red btn-sm" onclick="addKeyword()">+ ADD</button>
+                </div>
+                <ul class="url-list" id="kwList">
+                    <li class="empty-state"><div class="icon">🔍</div>No keywords watched</li>
+                </ul>
+                <div id="prioSummary" style="font-size:11px;color:var(--text-dim);letter-spacing:1px;margin-top:14px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:4px;"></div>
+                <button class="btn btn-yellow btn-sm" onclick="testKeywordChat()" style="width:100%;margin-top:14px;">⚡ TEST KEYWORD CHANNEL</button>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="ha">
+        <!-- Wake-Me-Up Card (1.5.1: own card in the 2x2 grid) -->
+        <div class="card">
+            <div class="card-header">
+                <span class="card-title">› 💡 Wake-Me-Up (Home Assistant)</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" id="haEnabled" onchange="updateKeywordCfg()">
+                    <span class="card-title" style="color:var(--purple);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <div class="form-group">
+                    <label class="form-label">HA Webhook URL</label>
+                    <input type="text" id="haWebhookUrl" class="form-input" placeholder="http://homeassistant.local:8123/api/webhook/webmon_keyword" onchange="updateKeywordCfg()">
+                </div>
+                <div class="card-note">Fires on a keyword match or a PRIORITY site change: lights, siren, whatever your automation does.</div>
+                <button class="btn btn-sm" style="width:100%;color:var(--purple);border-color:var(--purple);background:#aa66ff22;" onclick="testHaWebhook()">💡 TEST HA WEBHOOK</button>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="discord">
+        <!-- Discord webhooks -->
+        <div class="card discord-card" id="discordCard">
+            <div class="card-header">
+                <span class="card-title" style="color:#aab2ff;">› Discord Alerts</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-cfg="discord_enabled">
+                    <span class="card-title" style="color:var(--green);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <div class="callout"><b>Easiest:</b> with the bot on, click <b>✨ Set up Discord for me</b> below and it creates the channels and fills in every box. Doing it by hand: only the <b>Leak alerts webhook</b> is required; leave any other box empty and those alerts go to the leak alerts channel. Get a URL in Discord: <code>channel ⚙ Edit Channel › Integrations › Webhooks › New Webhook › Copy Webhook URL</code>. Full walkthrough in <code>DISCORD_SETUP.md</code> in the install folder.</div>
+
+                <div class="btn-wrap" style="margin-bottom:16px;">
+                    <button class="btn btn-green btn-sm" onclick="if(confirm('The bot will create (or reuse) #leak-alerts, #keyword-hits, #system, #status-board, #daily-digest and #deadlines in a webmon category, and fill in every webhook box below. Continue?'))dcAction('/api/discord/autosetup', 'Discord set up').then(loadConfig)">✨ Set up Discord for me</button>
+                </div>
+                <div class="sub">Webhooks</div>
+                <div class="two-col">
+                    <div class="form-group">
+                        <label class="form-label">Leak alerts webhook (required)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_webhook_url" placeholder="https://discord.com/api/webhooks/…">
+                        <div class="form-hint">Victim cards from the sites you monitor, e.g. #leak-alerts. Also used for any box below that's left empty.</div>
+                        <label class="toggle" style="margin-top:8px;padding:8px 10px;">
+                            <input type="checkbox" data-cfg="discord_forum_threads">
+                            <div><div class="toggle-title">Forum mode: one thread per site</div>
+                            <div class="toggle-hint">Only tick this if the leak alerts channel is a Forum channel. Each threat actor gets its own running timeline.</div></div>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Loud alerts webhook (keyword, priority, seizure)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_keyword_webhook_url" placeholder="optional, e.g. #keyword-hits (keep it unmuted)">
+                        <label class="form-label" style="margin-top:12px;">Role to ping on loud alerts</label>
+                        <input type="text" class="form-input" data-cfg="discord_keyword_mention" placeholder="role ID, or everyone / here">
+                        <div class="form-hint">Role ID: Server Settings › Roles › right-click role › Copy Role ID (needs Developer Mode on).</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Health webhook (site down, Tor, start/stop)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_ops_webhook_url" placeholder="optional, e.g. #system">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Deadline reminders webhook</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_deadline_webhook_url" placeholder="optional: otherwise the bot makes #deadlines">
+                        <label class="toggle" style="margin-top:8px;padding:8px 10px;">
+                            <input type="checkbox" data-cfg="discord_deadline_channel">
+                            <div><div class="toggle-title">Bot makes #deadlines</div>
+                            <div class="toggle-hint">Reminders plus a pinned countdown board, edited as deadlines change. Pinning needs Manage Messages.</div></div>
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Status board webhook</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_status_webhook_url" placeholder="optional, e.g. #status-board (empty: health channel)">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Daily digest webhook</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_digest_webhook_url" placeholder="optional, e.g. #daily-digest (empty: leak alerts channel)">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Display name</label>
+                        <input type="text" class="form-input" data-cfg="discord_username" placeholder="DKrypt webmon">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Avatar image URL</label>
+                        <input type="text" class="form-input" data-cfg="discord_avatar_url" placeholder="optional, https://…/logo.png">
+                    </div>
+                </div>
+
+                <div class="sub">Channel per group (needs the bot)</div>
+                <label class="toggle" style="margin-bottom:12px;">
+                    <input type="checkbox" data-cfg="discord_group_channels">
+                    <div><div class="toggle-title">📂 Also post each alert to a channel for its group</div>
+                    <div class="toggle-hint">The bot makes a channel per group in a "Leak sites" category, with its own webhook so alerts still arrive if the bot is offline. Your main / forum channel keeps getting every alert too, so you can compare. Removed groups move to "Archive". Needs Manage Channels + Manage Webhooks: click Invite bot again under ⚙ › Discord Bot.</div></div>
+                </label>
+                <div class="toggles" style="margin-bottom:12px;">
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_channel_icons">
+                        <div><div class="toggle-title">🟢 / ⏸ Status icons on names</div><div class="toggle-hint">Group channels and forum threads start with 🟢 while monitored and ⏸ while paused. Thread titles need Manage Threads.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_channel_down_icon">
+                        <div><div class="toggle-title">🔴 while a site is down</div><div class="toggle-hint">After the "site down" alert. Discord allows ~2 renames per channel every 10 min, so a flapping site can lag.</div></div></label>
+                </div>
+                <div class="form-hint" style="margin:0 0 8px;">Channel names. Sites with the same name share a channel (e.g. a group's blog and its disclosures page).</div>
+                <ul class="url-list" id="groupList" style="margin-bottom:10px;"></ul>
+                <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/channels/sync', 'Channels synced')">📂 Create / sync channels now</button>
+
+                <div class="sub">What gets sent</div>
+                <div class="toggles">
+                    <label class="toggle"><input type="checkbox" data-cfg="ignore_paged_out">
+                        <div><div class="toggle-title">📄 Ignore entries pushed to page 2</div><div class="toggle-hint">When new victims push the oldest off the front page, those aren't reported as removed. A victim that disappears from the middle of the list still is.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="seizure_detection">
+                        <div><div class="toggle-title">🚔 Seizure / takedown detection</div><div class="toggle-hint">Loud alert on Discord, Telegram and Home Assistant when a site starts showing law-enforcement seizure wording.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_screenshots">
+                        <div><div class="toggle-title">📸 Screenshot preview</div><div class="toggle-hint">Top of the page shown inside the alert (cropping needs Pillow).</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_attach_full_screenshot">
+                        <div><div class="toggle-title">🖼️ Attach full-page capture</div><div class="toggle-hint">Added when it fits under Discord's 10 MB upload cap.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_smart_alerts">
+                        <div><div class="toggle-title">🧠 Smart victim cards</div><div class="toggle-hint">One card per victim with name, website, size, country and deadline pulled out, labelled new / data published / deadline moved / updated / removed, and a screenshot cropped to that victim.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_victim_cards">
+                        <div><div class="toggle-title">🃏 One card per new entry</div><div class="toggle-hint">Each new victim gets its own card. Cards that hit a keyword turn red.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_alert_removals">
+                        <div><div class="toggle-title">🗑️ Alert on removals</div><div class="toggle-hint">Amber alert when entries only disappear (paid, negotiating, pulled).</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_health_alerts">
+                        <div><div class="toggle-title">🔴 Site down / 🟢 back</div><div class="toggle-hint">After <input type="number" min="1" max="50" data-cfg="discord_health_threshold" data-type="number" onclick="event.stopPropagation()"> failed checks in a row, plus a recovery alert with downtime.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_tor_alerts">
+                        <div><div class="toggle-title">🧅 Tor down / back</div><div class="toggle-hint">Checked at the start of every cycle.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_monitor_state_alerts">
+                        <div><div class="toggle-title">▶️ Monitor started / stopped</div><div class="toggle-hint">Know when someone (or a crash) stops coverage.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_partial_load_notices">
+                        <div><div class="toggle-title">🌫️ Partial-load notices</div><div class="toggle-hint">Quiet note each time a half-loaded page is skipped. Can be noisy.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_status_board">
+                        <div><div class="toggle-title">📊 Live status board</div><div class="toggle-hint">One message edited after every check. Pin it in Discord.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="discord_digest_enabled">
+                        <div><div class="toggle-title">🗞️ Daily digest</div><div class="toggle-hint">Sent at <input type="number" min="0" max="23" data-cfg="discord_digest_hour" data-type="number" onclick="event.stopPropagation()">:00 (server time): new victims per actor, 7-day trend, keyword hits.</div></div></label>
+                </div>
+
+                <div class="sub">Seizure phrases (one per line)</div>
+                <textarea class="form-textarea" data-cfg="seizure_phrases" data-type="lines" placeholder="this hidden site has been seized"></textarea>
+                <div class="form-hint">Case-insensitive. Checked before the "page didn't load fully" guard, because seizure banners are tiny pages.</div>
+
+                <div class="sub">Try it</div>
+                <div class="btn-wrap">
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('main')">✅ Test leak alerts</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('keyword')">✅ Test loud alerts + ping</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcTest('ops')">✅ Test health</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/sample', 'Sample alert sent')">🧪 Send sample alert</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/statusboard', 'Status board updated')">📊 Post / refresh status board</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/digest', 'Digest sent')">🗞️ Send digest now</button>
+                    <button class="btn btn-ghost btn-sm" onclick="if(confirm('Forget saved forum threads and the status board message? Use this after moving webhooks to new channels.'))dcAction('/api/discord/reset', 'Reset')">↺ Reset threads</button>
+                </div>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="bot">
+        <!-- Discord bot -->
+        <div class="card discord-card">
+            <div class="card-header">
+                <span class="card-title" style="color:#aab2ff;">› Discord Bot (slash commands) <span id="botPill" class="url-status stopped" style="margin-left:10px;">stopped</span></span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-cfg="discord_bot_enabled">
+                    <span class="card-title" style="color:var(--green);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <label class="toggle" style="margin-bottom:14px;">
+                    <input type="checkbox" data-cfg="discord_bot_alerts">
+                    <div><div class="toggle-title">🔘 Bot posts alerts, with buttons</div>
+                    <div class="toggle-hint">While the bot is online it sends change and keyword alerts itself, with ⏰ Track deadline, ✅ Reviewed and ⏸ Pause site buttons. Webhooks take over if it's offline. After updating, click Invite bot again so it can post in forum threads.</div></div>
+                </label>
+                <div class="callout">Optional. Lets you run <code>/status</code> <code>/check</code> <code>/pause</code> <code>/resume</code> <code>/priority</code> <code>/track</code> <code>/deadlines</code> <code>/search</code> <code>/group</code> <code>/rlwatch</code> <code>/screenshot</code> <code>/changes</code> <code>/digest</code> <code>/monitor</code> <code>/keyword</code> from Discord. Needs <code>pip install discord.py</code>. <span id="botDetail"></span></div>
+                <div class="two-col">
+                    <div class="form-group">
+                        <label class="form-label">Bot token</label>
+                        <input type="password" class="form-input" data-cfg="discord_bot_token" placeholder="from Developer Portal › Bot › Reset Token">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Server ID</label>
+                        <input type="text" class="form-input" data-cfg="discord_bot_guild_id" placeholder="right-click server icon › Copy Server ID">
+                        <div class="form-hint">Commands appear instantly here and only work in this server.</div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Allowed role ID (optional)</label>
+                        <input type="text" class="form-input" data-cfg="discord_bot_role_id" placeholder="only members with this role can use commands">
+                    </div>
+                    <div class="form-group" style="display:flex;align-items:flex-end;gap:8px;">
+                        <a id="botInvite" class="btn btn-discord btn-sm disabled" target="_blank" rel="noopener">➕ Invite bot to server</a>
+                        <button class="btn btn-green btn-sm" onclick="dcAction('/api/discord/bot/restart', 'Bot restarting').then(()=>setTimeout(loadBot,3000))">⟳ (Re)start bot</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+            </div>
+            <div class="set-pane" data-pane="rlive">
+        <div class="card discord-card">
+            <div class="card-header">
+                <span class="card-title" style="color:#aab2ff;">› 🌐 ransomware.live · Discord feed</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-cfg="rlive_enabled">
+                    <span class="card-title" style="color:var(--green);">Enabled</span>
+                </label>
+            </div>
+            <div class="card-body">
+                <div class="callout"><b style="color:#c4caff;">Feed for Discord only.</b> Nothing from ransomware.live is added to webmon's sites, history or dashboard, and webmon's own checks stay the primary source (they're faster). It powers <code>/search</code>, <code>/group</code>, extra lines on Discord alert cards, and keyword hits in Discord across every group. Its alerts never go to Telegram or Home Assistant.<br>Free PRO API key from <code>my.ransomware.live</code>. Their terms ask that commercial use is cleared with them first.</div>
+                <div class="form-group">
+                    <label class="form-label">API key</label>
+                    <input type="password" class="form-input" data-cfg="rlive_api_key" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+                </div>
+                <div class="toggles" style="margin-bottom:14px;">
+                    <label class="toggle"><input type="checkbox" data-cfg="rlive_enrich">
+                        <div><div class="toggle-title">🌐 Victim lookups on alerts</div><div class="toggle-hint">New-entry cards in Discord show what ransomware.live knows: other groups claiming the same victim, sector and country. Needs a domain in the entry.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="rlive_keyword_watch">
+                        <div><div class="toggle-title">🚨 Keyword watch across all groups</div><div class="toggle-hint">On every check (interval below), your Keyword Watch list is checked against ransomware.live's newest claims, so you hear about a client even on a site you don't monitor. Posts to the Discord keyword channel only.</div></div></label>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Check ransomware.live every</label>
+                    <select class="form-select" data-cfg="rlive_poll_minutes" data-type="number" onchange="rlEstimate()">
+                        <option value="1">1 minute</option><option value="2">2 minutes</option>
+                        <option value="5">5 minutes</option><option value="10">10 minutes</option>
+                        <option value="15">15 minutes</option><option value="30">30 minutes</option>
+                    </select>
+                    <div class="form-hint" id="rlEstimate"></div>
+                </div>
+
+                <div class="sub">Country channels</div>
+                <label class="toggle" style="margin-bottom:12px;">
+                    <input type="checkbox" data-cfg="rlive_country_feed" onchange="rlEstimate()">
+                    <div><div class="toggle-title">🌏 Post new victims in these countries to their own channel</div>
+                    <div class="toggle-hint">e.g. #australia, made by the bot in a "ransomware.live" category as soon as you switch it on. New claims post from then (no backlog); removed countries move to Archive. Each post says if webmon already saw it, and has a ⏰ Track button.</div></div>
+                </label>
+                <div class="two-col">
+                    <div class="form-group">
+                        <label class="form-label">Countries (2-letter codes)</label>
+                        <input type="text" class="form-input" data-cfg="rlive_countries" placeholder="AU, NZ" onchange="rlEstimate()">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Fallback webhook (only without the bot)</label>
+                        <input type="password" class="form-input hook" data-cfg="discord_country_webhook_url" placeholder="optional">
+                    </div>
+                </div>
+
+                <div class="sub">All claims</div>
+                <label class="toggle" style="margin-bottom:12px;">
+                    <input type="checkbox" data-cfg="rlive_global_feed" onchange="rlEstimate()">
+                    <div><div class="toggle-title">🌐 Post every new claim to #all-claims</div>
+                    <div class="toggle-hint">A catch-all: every new victim ransomware.live lists, every group and country, 10 to a message. No extra API calls. 🚨 marks keyword matches, amber marks your country channels, 👁️ means webmon already saw it. Can be busy: mute the channel if you only want to scroll it.</div></div>
+                </label>
+
+                <div class="sub">ransomware.live watch list</div>
+                <div class="form-hint" style="margin:0 0 10px;">Names checked only against ransomware.live, separate from Keyword Watch. Hits go to #rl-watch. Also managed in Discord with <code>/rlwatch add</code>.</div>
+                <div class="form-row" style="margin-bottom:10px;">
+                    <div class="form-group"><input type="text" id="newRlKw" class="form-input" placeholder="company name or domain"></div>
+                    <button class="btn btn-discord btn-sm" onclick="addRlKw()">+ ADD</button>
+                </div>
+                <ul class="url-list" id="rlKwList" style="margin-bottom:14px;"></ul>
+
+                <div class="btn-wrap">
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/rlive/test', 'Key works')">✅ Test key</button>
+                </div>
+                <div class="form-hint" style="margin-top:12px;">In Discord: <code>/search acme</code> looks through your sites' history and ransomware.live. <code>/group akira</code> shows a group's profile, leak sites and latest victims.</div>
+            </div>
+        </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Detail Modal -->
+<div class="modal-overlay" id="modal" onclick="if(event.target===this)closeModal()">
+    <div class="modal">
+        <div class="modal-header">
+            <span class="modal-title" id="modalTitle">Site</span>
+            <button class="modal-close" onclick="closeModal()">✕</button>
+        </div>
+        <div class="modal-body" id="modalBody"></div>
+    </div>
+</div>
+
+<script>
+let logInterval;
+let CFG = { urls: [], nicknames: {}, paused_urls: [] };
+let STATE = {};
+let SHOTS = {};
+
+let _savedTimer = null;
+function flashSaved(state) {
+    const el = document.getElementById('savedPill');
+    if (!el) return;
+    el.className = 'saved-pill show ' + state;
+    el.textContent = state === 'ok' ? '✓ SAVED' : state === 'bad' ? '✕ NOT SAVED' : 'SAVING…';
+    clearTimeout(_savedTimer);
+    if (state !== 'busy') _savedTimer = setTimeout(() => el.classList.remove('show'), state === 'ok' ? 2200 : 6000);
+}
+
+async function api(path, method='GET', body=null) {
+    const opts = { method, headers: { 'Content-Type': 'application/json' } };
+    if (body) opts.body = JSON.stringify(body);
+    const isSave = method === 'POST' && ['/api/config', '/api/site_group'].includes(path);
+    if (isSave) flashSaved('busy');
+    try {
+        const r = await fetch(path, opts);
+        const data = await r.json();
+        if (isSave) flashSaved(r.ok && data.ok !== false ? 'ok' : 'bad');
+        return data;
+    } catch (e) {
+        if (isSave) flashSaved('bad');
+        throw e;
+    }
+}
+
+function toast(msg, type='success') {
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3500);
+}
+
+function escHtml(s) {
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function nick(url) { return CFG.nicknames[url] || ''; }
+function isPaused(url) { return (CFG.paused_urls || []).includes(url); }
+function siteCfg(url) { return (CFG.sites || {})[url] || {}; }
+function isPriority(url) { return !!siteCfg(url).priority; }
+function isApi(url) { return !!(siteCfg(url).api_url || ''); }
+function priorityUrls() { return (CFG.urls || []).filter(isPriority); }
+
+// ─── Config ───
+async function loadConfig() {
+    const data = await api('/api/config');
+    CFG = data.config; STATE = data.state || {}; SHOTS = data.screenshots || {};
+    document.getElementById('verText').textContent = 'v' + (data.version || '1.38');
+
+    renderUrls();
+    renderGallery();
+    renderKeywords();
+    renderPrioritySummary();
+    populateSettings();
+    updateTabDots();
+    if (!document.activeElement || !document.activeElement.dataset || document.activeElement.dataset.gi === undefined) renderGroupList();
+    renderRlKw();
+    rlEstimate();
+
+    document.getElementById('interval').value = CFG.interval_seconds || 1800;
+    document.getElementById('textOnly').value = String(CFG.text_only !== false);
+    document.getElementById('tgEnabled').checked = CFG.telegram_enabled || false;
+    document.getElementById('tgToken').value = CFG.telegram_bot_token || '';
+    document.getElementById('tgChatId').value = CFG.telegram_chat_id || '';
+    document.getElementById('kwEnabled').checked = CFG.keyword_alerts_enabled || false;
+    document.getElementById('kwChatId').value = CFG.keyword_chat_id || '';
+    document.getElementById('haEnabled').checked = CFG.ha_webhook_enabled || false;
+    document.getElementById('haWebhookUrl').value = CFG.ha_webhook_url || '';
+
+    updateStatus(data.running);
+}
+
+let DRAGGING = false;
+const UPTIME_CHECKS = 20;
+// 1.5.3: site button icons (stroke = currentColor, so hover colours follow)
+const ICONS = {
+    pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>',
+    bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>',
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+};
+
+// 1.5: last 20 checks as green/red blocks, oldest left, grey = no data yet.
+function uptimeHtml(s) {
+    const checks = (s.checks || []).slice(-UPTIME_CHECKS);
+    const pad = UPTIME_CHECKS - checks.length;
+    let bars = '<span></span>'.repeat(pad);
+    bars += checks.map(c => `<span class="${c.up ? 'up' : 'down'}" title="${new Date(c.ts).toLocaleString()}: ${c.up ? 'up' : 'down'}"></span>`).join('');
+    const ups = checks.filter(c => c.up).length;
+    const pct = checks.length ? ups / checks.length : 1;
+    const col = !checks.length ? 'var(--text-dim)' : pct >= 0.95 ? 'var(--green)' : pct >= 0.8 ? 'var(--yellow)' : 'var(--red)';
+    const count = checks.length ? `<b style="color:${col}">${ups}/${checks.length}</b> UP` : 'NO CHECKS YET';
+    return `<div class="uptime" title="Last ${UPTIME_CHECKS} checks, oldest on the left"><div class="uptime-bars">${bars}</div><div class="uptime-count">${count}</div></div>`;
+}
+
+function renderUrls() {
+    if (DRAGGING) return;   // don't rebuild the list under the user's mouse
+    const urls = CFG.urls || [];
+    const list = document.getElementById('urlList');
+    document.getElementById('urlCount').textContent = `${urls.length} site${urls.length !== 1 ? 's' : ''}`;
+
+    if (urls.length === 0) {
+        list.innerHTML = '<li class="empty-state"><div class="icon">◎</div>No sites added yet</li>';
+        return;
+    }
+
+    list.innerHTML = urls.map((url, i) => {
+        const s = STATE[url] || {};
+        const paused = isPaused(url);
+        const prio = isPriority(url);
+        const status = paused ? 'paused' : (s.status || 'pending');
+        const lastChecked = s.last_checked ? new Date(s.last_checked).toLocaleString() : 'never';
+        const lastChanged = s.last_changed ? new Date(s.last_changed).toLocaleString() : '—';
+        const nm = nick(url);
+        const nickHtml = nm
+            ? `<div class="url-nick">${escHtml(nm)}</div>`
+            : `<div class="url-nick unnamed">unnamed</div>`;
+        return `
+            <li class="url-item ${paused ? 'paused' : ''}" data-idx="${i}">
+                <span class="drag-handle" title="Drag to reorder" onmousedown="armDrag(this)" ontouchstart="armDrag(this)">⋮⋮</span>
+                <div class="url-info" style="flex:1;">
+                    ${nickHtml}
+                    <div class="url-text">${escHtml(url)}</div>
+                    <div class="url-meta">
+                        ${(status === 'ok' || status === 'error') ? '' : `<span class="url-status ${status}">${status}</span>`}
+                        ${prio ? '<span class="url-status priority" title="Every change escalates to the keyword channel + HA webhook">\ud83d\udea8 priority</span>' : ''}
+                        ${isApi(url) ? '<span class="url-status api" title="Diffed from the site JSON API, not a rendered page">api</span>' : ''}
+                        CHECKED: ${lastChecked} &nbsp;|&nbsp; CHANGED: ${lastChanged}
+                    </div>
+                </div>
+                ${uptimeHtml(s)}
+                <div class="url-actions">
+                    <button class="btn btn-sm btn-nick" onclick="editNick(${i})" title="Set nickname" aria-label="Set nickname">${ICONS.pen}</button>
+                    <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" onclick="togglePriority(${i})" title="${prio ? 'Priority ON: every change escalates. Click to turn off' : 'Priority off. Click to escalate every change on this site'}" aria-label="${prio ? 'Turn priority off' : 'Turn priority on'}" aria-pressed="${prio}">${ICONS.bell}</button>
+                    <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})" title="${paused ? 'Resume' : 'Pause'}" aria-label="${paused ? 'Resume' : 'Pause'}">${paused ? ICONS.play : ICONS.pause}</button>
+                    <button class="btn btn-red btn-sm btn-del" onclick="removeUrl(${i})" title="Remove site" aria-label="Remove site">${ICONS.trash}</button>
+                </div>
+            </li>`;
+    }).join('');
+}
+
+// ─── Drag to reorder (1.2) ───
+// Only the ⋮⋮ handle starts a drag, so text in the row can still be selected.
+function armDrag(handle) {
+    const li = handle.closest('.url-item');
+    li.draggable = true;
+}
+document.addEventListener('mouseup', () => {
+    if (!DRAGGING) document.querySelectorAll('#urlList .url-item[draggable="true"]')
+        .forEach(li => li.draggable = false);
+});
+
+(function setupDrag() {
+    const list = document.getElementById('urlList');
+    let from = null;
+    const clear = () => list.querySelectorAll('.drop-before,.drop-after')
+        .forEach(el => el.classList.remove('drop-before', 'drop-after'));
+
+    list.addEventListener('dragstart', e => {
+        const li = e.target.closest('.url-item');
+        if (!li || !li.draggable) { e.preventDefault(); return; }
+        from = +li.dataset.idx; DRAGGING = true;
+        li.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(from));
+    });
+    list.addEventListener('dragover', e => {
+        const li = e.target.closest('.url-item');
+        if (from === null || !li) return;
+        e.preventDefault();
+        clear();
+        const r = li.getBoundingClientRect();
+        li.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+    });
+    list.addEventListener('drop', async e => {
+        e.preventDefault();
+        const li = e.target.closest('.url-item');
+        if (from === null || !li) return;
+        const r = li.getBoundingClientRect();
+        let to = +li.dataset.idx + (e.clientY < r.top + r.height / 2 ? 0 : 1);
+        if (to > from) to -= 1;
+        const urls = (CFG.urls || []).slice();
+        if (to !== from) {
+            const [moved] = urls.splice(from, 1);
+            urls.splice(to, 0, moved);
+            CFG.urls = urls;
+            const data = await api('/api/urls/order', 'POST', { urls });
+            if (!data.ok) toast(data.error || 'Could not save order', 'error');
+        }
+    });
+    list.addEventListener('dragend', e => {
+        const li = e.target.closest('.url-item');
+        if (li) { li.classList.remove('dragging'); li.draggable = false; }
+        clear(); from = null; DRAGGING = false;
+        renderUrls(); renderGallery();
+    });
+})();
+
+async function addUrl() {
+    const input = document.getElementById('newUrl');
+    const nickInput = document.getElementById('newNick');
+    const url = input.value.trim();
+    const nickname = nickInput.value.trim();
+    if (!url) return;
+    const data = await api('/api/urls', 'POST', { url, nickname });
+    if (data.ok) { input.value = ''; nickInput.value = ''; toast('Site added'); loadConfig(); }
+    else toast(data.error || 'Error', 'error');
+}
+
+async function removeUrl(index) {
+    const url = (CFG.urls || [])[index];
+    if (!confirm('Remove ' + (nick(url) || url) + '? Baseline and history will be lost.')) return;
+    const data = await api('/api/urls', 'DELETE', { index });
+    if (data.ok) { toast('Site removed'); loadConfig(); }
+}
+
+async function editNick(index) {
+    const url = (CFG.urls || [])[index];
+    const current = nick(url);
+    const name = prompt('Nickname for:\n' + url, current);
+    if (name === null) return;
+    const data = await api('/api/nickname', 'POST', { url, nickname: name.trim() });
+    if (data.ok) { toast('Nickname saved'); loadConfig(); }
+}
+
+async function togglePriority(index) {
+    const url = (CFG.urls || [])[index];
+    const data = await api('/api/priority', 'POST', { url });
+    if (data.ok) { toast(data.priority ? 'Priority ON: every change escalates' : 'Priority off'); loadConfig(); }
+    else toast(data.error || 'Error', 'error');
+}
+
+async function togglePause(index) {
+    const url = (CFG.urls || [])[index];
+    const data = await api('/api/pause', 'POST', { url });
+    if (data.ok) { toast(data.paused ? 'Site paused' : 'Site resumed'); loadConfig(); }
+}
+
+async function updateInterval() {
+    const val = parseInt(document.getElementById('interval').value);
+    await api('/api/config', 'POST', { interval_seconds: val });
+    toast(`Interval set to ${val / 60} min`);
+}
+
+async function updateTextOnly() {
+    const val = document.getElementById('textOnly').value === 'true';
+    await api('/api/config', 'POST', { text_only: val });
+    toast('Compare mode updated');
+}
+
+async function updateTelegram() {
+    await api('/api/config', 'POST', {
+        telegram_enabled: document.getElementById('tgEnabled').checked,
+        telegram_bot_token: document.getElementById('tgToken').value,
+        telegram_chat_id: document.getElementById('tgChatId').value,
+    });
+}
+
+// ─── Keyword Watch ───
+
+function renderKeywords() {
+    const list = document.getElementById('kwList');
+    const kws = CFG.keywords || [];
+    if (!kws.length) {
+        list.innerHTML = '<li class="empty-state"><div class="icon">🔍</div>No keywords watched</li>';
+        return;
+    }
+    list.innerHTML = kws.map((k, i) => {
+        // Show which sites have already fired for this keyword.
+        const firedOn = Object.entries(STATE || {})
+            .filter(([u, s]) => (s.keywords_fired || [])
+                .some(f => f.toLowerCase() === k.toLowerCase()))
+            .map(([u]) => nick(u) || u);
+        const badge = firedOn.length
+            ? `<span class="url-status changed" title="Already alerted. It won't alert again on these sites until reset.">fired: ${escHtml(firedOn.join(', '))}</span>`
+            : '<span class="url-status ok">watching</span>';
+        const resetBtn = firedOn.length
+            ? `<button class="btn btn-yellow btn-sm" onclick="resetKeyword(${i})" title="Clear the fired flag so this keyword can alert again">↺ RESET</button>`
+            : '';
+        return `
+            <li class="url-item">
+                <div class="url-info">
+                    <div class="url-text" style="color:var(--red);">${escHtml(k)}</div>
+                    <div class="url-meta">${badge}</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                    ${resetBtn}
+                    <button class="btn btn-red btn-sm" onclick="removeKeyword(${i})">✕</button>
+                </div>
+            </li>`;
+    }).join('');
+}
+
+// Two independent things alert to the keyword channel: keyword hits (any site)
+// and priority sites (every change). This line makes the second one visible
+// here, so this card shows everything that can reach that chat.
+function renderPrioritySummary() {
+    const el = document.getElementById('prioSummary');
+    if (!el) return;
+    const prio = priorityUrls();
+    if (!prio.length) {
+        el.innerHTML = 'This channel also receives <span style="color:var(--red);">PRIORITY SITE</span> alerts. None set. Turn one on with the bell button on a site.';
+        return;
+    }
+    const names = prio.map(u => escHtml(nick(u) || u)).join(', ');
+    el.innerHTML = 'Also alerting to this channel, <span style="color:var(--red);">on every change</span>: <b style="color:var(--purple);">' + names + '</b>';
+}
+
+async function addKeyword() {
+    const input = document.getElementById('newKeyword');
+    const kw = input.value.trim();
+    if (!kw) return;
+    const kws = (CFG.keywords || []).slice();
+    if (kws.some(k => k.toLowerCase() === kw.toLowerCase())) {
+        toast('Keyword already watched', 'error');
+        return;
+    }
+    kws.push(kw);
+    await api('/api/config', 'POST', { keywords: kws });
+    input.value = '';
+    toast('Keyword added: ' + kw);
+    loadConfig();
+}
+
+async function resetKeyword(index) {
+    const kw = (CFG.keywords || [])[index];
+    if (!kw) return;
+    const data = await api('/api/keyword/reset', 'POST', { keyword: kw });
+    if (data.ok) toast('Re-armed: ' + kw + '. It will alert again on the next match.');
+    loadConfig();
+}
+
+async function removeKeyword(index) {
+    const kws = (CFG.keywords || []).slice();
+    const removed = kws.splice(index, 1);
+    // 1.2: clear its fired history too, so re-adding it later starts fresh.
+    if (removed[0]) await api('/api/keyword/reset', 'POST', { keyword: removed[0] });
+    await api('/api/config', 'POST', { keywords: kws });
+    toast('Keyword removed: ' + (removed[0] || ''));
+    loadConfig();
+}
+
+async function updateKeywordCfg() {
+    await api('/api/config', 'POST', {
+        keyword_alerts_enabled: document.getElementById('kwEnabled').checked,
+        keyword_chat_id: document.getElementById('kwChatId').value,
+        ha_webhook_enabled: document.getElementById('haEnabled').checked,
+        ha_webhook_url: document.getElementById('haWebhookUrl').value,
+    });
+    toast('Keyword settings saved');
+}
+
+async function testHaWebhook() {
+    await updateKeywordCfg();
+    const data = await api('/api/ha/test', 'POST');
+    if (data.ok) toast('HA webhook fired, check your lights!');
+    else toast(data.error || 'HA webhook failed', 'error');
+}
+
+async function testKeywordChat() {
+    await updateKeywordCfg();
+    const data = await api('/api/keyword/test', 'POST');
+    if (data.ok) toast('Test sent to keyword channel!');
+    else toast(data.error || 'Failed to send', 'error');
+}
+
+async function testTelegram() {
+    await updateTelegram();
+    const data = await api('/api/telegram/test', 'POST');
+    if (data.ok) toast('Test message sent!'); else toast(data.error || 'Failed to send', 'error');
+}
+
+// ─── Discord (1.6) ───
+const HOOK_RE = /^https:\/\/((ptb|canary)\.)?discord(app)?\.com\/api\/(v\d+\/)?webhooks\/\d+\/[\w-]+\/?$/;
+// Any element with data-cfg="key" is saved on change (Discord card only).
+function readField(el) {
+    const t = el.dataset.type;
+    if (el.type === 'checkbox') return el.checked;
+    if (t === 'number') return parseInt(el.value || '0', 10);
+    if (t === 'bool') return el.value === 'true';
+    if (t === 'lines') return el.value.split('\n').map(s => s.trim()).filter(Boolean);
+    return el.value.trim();
+}
+
+function writeField(el, v) {
+    if (document.activeElement === el) return;   // don't clobber what you're typing
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (el.dataset.type === 'lines') el.value = (v || []).join('\n');
+    else if (el.dataset.type === 'bool') el.value = String(v !== false);
+    else el.value = (v === undefined || v === null) ? '' : v;
+    if (el.classList.contains('hook')) markHook(el);
+}
+
+function markHook(el) {
+    const v = el.value.trim();
+    el.classList.toggle('bad', !!v && !HOOK_RE.test(v));
+    el.classList.toggle('good', !!v && HOOK_RE.test(v));
+}
+
+async function saveField(el) {
+    const key = el.dataset.cfg;
+    const val = readField(el);
+    if (el.classList.contains('hook') && val && !HOOK_RE.test(val)) {
+        markHook(el);
+        toast("That isn't a Discord webhook URL (https://discord.com/api/webhooks/…)", 'error');
+        return;
+    }
+    await api('/api/config', 'POST', { [key]: val });
+    CFG[key] = val;
+    updateTabDots();
+    if (key.startsWith('discord_bot')) setTimeout(loadBot, 2500);
+}
+
+function bindSettings() {
+    document.querySelectorAll('[data-cfg]').forEach(el => {
+        el.addEventListener('change', () => saveField(el));
+        if (el.classList.contains('hook')) el.addEventListener('input', () => markHook(el));
+    });
+}
+
+function populateSettings() {
+    document.querySelectorAll('[data-cfg]').forEach(el => writeField(el, CFG[el.dataset.cfg]));
+}
+
+async function dcAction(path, okMsg, body) {
+    toast('Sending…');
+    const d = await api(path, 'POST', body || {});
+    if (d.ok) toast(d.detail || okMsg); else toast(d.error || 'Failed', 'error');
+    return d;
+}
+function dcTest(target) { return dcAction('/api/discord/test', 'Test sent', { target }); }
+
+async function loadBot() {
+    try {
+        const d = await api('/api/discord/bot');
+        const pill = document.getElementById('botPill');
+        pill.className = 'url-status ' + (d.status || 'stopped');
+        pill.textContent = d.status === 'missing' ? 'not installed' : (d.status || 'stopped');
+        document.getElementById('botDetail').textContent = d.detail ? ' Status: ' + d.detail : '';
+        const inv = document.getElementById('botInvite');
+        if (d.invite_url) { inv.href = d.invite_url; inv.classList.remove('disabled'); }
+        else { inv.removeAttribute('href'); inv.classList.add('disabled'); }
+    } catch (e) {}
+}
+
+// ─── Monitor ───
+function updateStatus(running) {
+    const badge = document.getElementById('statusBadge');
+    const text = document.getElementById('statusText');
+    const btn = document.getElementById('toggleBtn');
+    if (running) {
+        badge.className = 'status-badge running'; text.textContent = 'MONITORING';
+        btn.textContent = 'STOP'; btn.className = 'btn btn-red';
+    } else {
+        badge.className = 'status-badge stopped'; text.textContent = 'STOPPED';
+        btn.textContent = 'START'; btn.className = 'btn btn-green';
+    }
+}
+
+async function toggleMonitor() {
+    const data = await api('/api/monitor/toggle', 'POST');
+    updateStatus(data.running);
+    toast(data.running ? 'Monitor started' : 'Monitor stopped');
+}
+
+async function checkNow() {
+    await api('/api/monitor/check', 'POST');
+    toast('Manual check triggered');
+    setTimeout(() => { loadConfig(); }, 3000);
+}
+
+// ─── Gallery ───
+function columnsFor(n) {
+    if (n <= 1) return 1;
+    if (n === 2) return 2;
+    if (n <= 4) return 2;
+    return 3; // 5..9 lands as 3 across (6 -> 3x2), more keeps 3 wide
+}
+
+function renderGallery() {
+    const filter = (document.getElementById('galleryFilter').value || '').toLowerCase();
+    let urls = CFG.urls || [];
+    if (filter) {
+        urls = urls.filter(u => {
+            const status = isPaused(u) ? 'paused' : ((STATE[u] || {}).status || 'pending');
+            const tags = (isPriority(u) ? 'priority ' : '') + (isApi(u) ? 'api ' : '');
+            return u.toLowerCase().includes(filter) || nick(u).toLowerCase().includes(filter)
+                || status.includes(filter) || tags.includes(filter);
+        });
+    }
+    const gallery = document.getElementById('gallery');
+    // 1.5.2: paused sites go in their own small, greyed row underneath.
+    const pausedUrls = urls.filter(u => isPaused(u));
+    urls = urls.filter(u => !isPaused(u));
+    renderPausedGallery(pausedUrls);
+    if (urls.length === 0) {
+        gallery.style.gridTemplateColumns = '1fr';
+        gallery.innerHTML = '<div class="empty-state"><div class="icon">◉</div>No screenshots yet, run a check first</div>';
+        return;
+    }
+    const cols = columnsFor(urls.length);
+    gallery.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+    const single = urls.length === 1;
+
+    gallery.innerHTML = urls.map(u => {
+        const status = isPaused(u) ? 'paused' : ((STATE[u] || {}).status || 'pending');
+        const label = (isPriority(u) ? '\ud83d\udea8 ' : '') + (nick(u) || (u.length > 28 ? u.slice(0,28) + '…' : u));
+        const shot = SHOTS[u]
+            ? `<img class="tile-shot" src="/api/screenshot?url=${encodeURIComponent(u)}&t=${Date.now()}" alt="screenshot">`
+            : `<div class="tile-noshot">no screenshot yet</div>`;
+        return `
+            <div class="tile ${single ? 'single' : ''}" onclick="openSite('${encodeURIComponent(u)}')">
+                <div class="tile-label">
+                    <span class="tile-nick">${escHtml(label)}</span>
+                    <span class="url-status ${status}" style="margin:0;">${status}</span>
+                </div>
+                ${shot}
+            </div>`;
+    }).join('');
+}
+
+function renderPausedGallery(urls) {
+    const wrap = document.getElementById('galleryPausedWrap');
+    const row = document.getElementById('galleryPaused');
+    if (!urls.length) { wrap.style.display = 'none'; row.innerHTML = ''; return; }
+    wrap.style.display = '';
+    row.innerHTML = urls.map(u => {
+        const s = STATE[u] || {};
+        const label = nick(u) || (u.length > 22 ? u.slice(0,22) + '…' : u);
+        const when = s.last_checked ? new Date(s.last_checked).toLocaleDateString() : 'never';
+        const shot = SHOTS[u]
+            ? `<img class="tile-shot" src="/api/screenshot?url=${encodeURIComponent(u)}" alt="screenshot (paused)">`
+            : `<div class="tile-noshot">no screenshot</div>`;
+        return `
+            <div class="tile mini" onclick="openSite('${encodeURIComponent(u)}')" title="Paused. Screenshot from ${escHtml(when)}">
+                <div class="tile-label">
+                    <span class="tile-nick">${escHtml(label)}</span>
+                    <span class="tile-date">${escHtml(when)}</span>
+                </div>
+                ${shot}
+            </div>`;
+    }).join('');
+}
+
+// ─── Modal / detail ───
+function renderDiff(diff, url) {
+    if (!diff || (!(diff.added||[]).length && !(diff.removed||[]).length)) {
+        return '<div class="diff-title">No change details recorded</div>';
+    }
+    let html = '';
+    if ((diff.added||[]).length) {
+        html += '<div class="diff-block"><div class="diff-title">New content</div>';
+        html += diff.added.map(b => {
+            if (!url) return `<div class="diff-line diff-add">+ ${escHtml(b)}</div>`;
+            const id = TRACK_BLOCKS.push({ url, block: b, seen: diff.ts || '' }) - 1;
+            const on = isTracked(url, b);
+            return `<div class="diff-line diff-add"><span class="dl-txt">+ ${escHtml(b)}</span>
+                <button class="track-btn ${on ? 'on' : ''}" onclick="trackEntry(${id}, this)" title="${on ? 'Tracking this deadline (click to stop)' : 'Track this publication deadline'}">⏰</button></div>`;
+        }).join('');
+        html += '</div>';
+    }
+    if ((diff.removed||[]).length) {
+        html += '<div class="diff-block"><div class="diff-title">Removed</div>';
+        html += diff.removed.map(b => `<div class="diff-line diff-rem">- ${escHtml(b)}</div>`).join('');
+        html += '</div>';
+    }
+    if (diff.truncated) html += '<div class="diff-title">(change list truncated)</div>';
+    return html;
+}
+
+async function openSite(encUrl) {
+    const url = decodeURIComponent(encUrl);
+    document.getElementById('modalTitle').textContent = nick(url) || url;
+    const body = document.getElementById('modalBody');
+    body.innerHTML = '<div class="empty-state">Loading…</div>';
+    document.getElementById('modal').classList.add('open');
+
+    const data = await api('/api/site?url=' + encodeURIComponent(url));
+    let html = '';
+    const shots = data.shot_history || [];
+    if (shots.length) {
+        // 1.5.6: screenshots from the last few changes, newest first.
+        // Click one to open it full size in a new tab.
+        html += '<div class="diff-title" style="color:var(--green);">Screenshots at the last ' + shots.length + ' change' + (shots.length > 1 ? 's' : '') + '</div>';
+        html += '<div class="shot-hist">' + shots.map((s, i) => {
+            const src = `/api/screenshot?url=${encodeURIComponent(url)}&shot=${encodeURIComponent(s.file)}`;
+            return `<a href="${src}" target="_blank" rel="noopener" title="Open full size">
+                <img src="${src}" alt="screenshot ${escHtml(s.ts)}" loading="lazy">
+                <span class="${i === 0 ? 'now' : ''}">${i === 0 ? 'LATEST · ' : ''}${escHtml(new Date(s.ts).toLocaleString())}</span></a>`;
+        }).join('') + '</div>';
+    } else if (data.has_screenshot) {
+        html += `<img class="modal-shot" src="/api/screenshot?url=${encodeURIComponent(url)}&t=${Date.now()}" alt="screenshot">`;
+    }
+    html += '<div style="font-size:11px;color:var(--text-dim);letter-spacing:1px;margin-bottom:14px;word-break:break-all;">' + escHtml(url) + '</div>';
+    html += '<div class="diff-title" style="color:var(--green);">Latest change</div>';
+    TRACK_BLOCKS = [];
+    html += renderDiff({ ...(data.last_diff || {}), ts: data.last_changed }, url);
+
+    const hist = data.history || [];
+    if (hist.length > 1) {
+        html += '<div class="diff-title" style="margin-top:24px;color:var(--purple);">Change history</div>';
+        hist.slice(1).forEach(h => {
+            html += '<div class="hist-entry"><div class="hist-ts">' + new Date(h.ts).toLocaleString() + '</div>';
+            html += renderDiff(h, url) + '</div>';
+        });
+    }
+    body.innerHTML = html;
+}
+
+function closeModal() { document.getElementById('modal').classList.remove('open'); }
+
+// ─── 1.8: group channel names, ransomware.live watch list ───
+function renderGroupList() {
+    const el = document.getElementById('groupList');
+    if (!el) return;
+    const urls = CFG.urls || [];
+    if (!urls.length) { el.innerHTML = '<li class="dl-empty">No sites yet.</li>'; return; }
+    el.innerHTML = urls.map((u, i) => {
+        const g = siteCfg(u).group || nick(u) || '';
+        const slug = (g || 'group').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        return `<li class="url-item" style="padding:8px 2px;">
+            <div class="url-info"><div class="url-text" style="color:var(--text-dim);margin:0;">${escHtml(nick(u) || u)}</div></div>
+            <div style="display:flex;align-items:center;gap:6px;flex:1;max-width:320px;">
+                <span style="color:var(--text-dim);">#</span>
+                <input class="form-input" style="padding:6px 10px;font-size:12px;" value="${escHtml(g)}" title="#${escHtml(slug)}"
+                    onchange="setGroup(${i}, this.value)" ${document.activeElement && document.activeElement.dataset && document.activeElement.dataset.gi == i ? '' : ''} data-gi="${i}">
+            </div></li>`;
+    }).join('');
+}
+async function setGroup(i, val) {
+    const url = (CFG.urls || [])[i];
+    const d = await api('/api/site_group', 'POST', { url, group: val });
+    if (d.ok) toast('Channel: #' + d.channel); else toast(d.error || 'Error', 'error');
+}
+function renderRlKw() {
+    const el = document.getElementById('rlKwList');
+    if (!el) return;
+    const kws = CFG.rlive_watch_keywords || [];
+    el.innerHTML = kws.length ? kws.map((k, i) => `<li class="url-item" style="padding:8px 2px;">
+        <div class="url-info"><div class="url-text" style="color:#aab2ff;margin:0;">${escHtml(k)}</div></div>
+        <button class="btn btn-red btn-sm" onclick="removeRlKw(${i})">✕</button></li>`).join('')
+        : '<li class="dl-empty">Nothing on the watch list.</li>';
+}
+async function addRlKw() {
+    const inp = document.getElementById('newRlKw');
+    const kw = inp.value.trim();
+    if (!kw) return;
+    const kws = (CFG.rlive_watch_keywords || []).slice();
+    if (kws.some(k => k.toLowerCase() === kw.toLowerCase())) { toast('Already on the list', 'error'); return; }
+    kws.push(kw);
+    await api('/api/config', 'POST', { rlive_watch_keywords: kws });
+    CFG.rlive_watch_keywords = kws; inp.value = ''; renderRlKw(); toast('Watching: ' + kw);
+}
+async function removeRlKw(i) {
+    const kws = (CFG.rlive_watch_keywords || []).slice(); kws.splice(i, 1);
+    await api('/api/config', 'POST', { rlive_watch_keywords: kws });
+    CFG.rlive_watch_keywords = kws; renderRlKw();
+}
+function rlEstimate() {
+    const el = document.getElementById('rlEstimate');
+    if (!el) return;
+    const mins = parseInt(document.querySelector('[data-cfg="rlive_poll_minutes"]').value || '30', 10);
+    const countries = (document.querySelector('[data-cfg="rlive_countries"]').value || '').split(/[,\s]+/).filter(Boolean).length;
+    const feed = document.querySelector('[data-cfg="rlive_country_feed"]').checked;
+    const perPoll = 1 + (feed ? countries : 0);   // all-claims shares the first call
+    const month = Math.round(perPoll * 30 * 1440 / mins);
+    const over = month > 500000;
+    el.innerHTML = `About <b>${month.toLocaleString()}</b> calls a month (${perPoll} per check). Fair use is about 500,000 a month.`
+        + (over ? ' <span style="color:var(--red);">That is over it: pick a longer interval or fewer countries.</span>' : '')
+        + (mins < 5 ? ' Checking faster than ransomware.live updates won\'t find claims sooner.' : '');
+}
+
+// ─── Deadlines (1.7) ───
+let DEADLINES = [];
+let TRACK_BLOCKS = [];
+function isTracked(url, block) { return DEADLINES.some(d => !d.done && d.url === url && d.block === block); }
+function fmtLeft(secs) {
+    if (secs <= 0) return 'PASSED';
+    const d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600),
+          m = Math.floor(secs % 3600 / 60), s = Math.floor(secs % 60);
+    return (d ? d + 'd ' : '') + String(h).padStart(2, '0') + 'h ' + String(m).padStart(2, '0') + 'm ' + String(s).padStart(2, '0') + 's';
+}
+function renderDeadlines() {
+    const list = document.getElementById('dlList');
+    const active = DEADLINES.filter(d => !d.done);
+    document.getElementById('dlCount').textContent = active.length ? active.length + ' tracked' : '';
+    if (!DEADLINES.length) {
+        list.innerHTML = '<li class="dl-empty">Nothing tracked. Open a site and click ⏰ next to a new entry to get reminders at 24h, 1h and when its deadline passes.</li>';
+        return;
+    }
+    const now = Date.now() / 1000;
+    list.innerHTML = DEADLINES.map(d => {
+        const left = d.due - now;
+        const cls = d.done ? 'done' : (left < 3600 ? 'soon' : '');
+        const when = new Date(d.due * 1000).toLocaleString();
+        return `<li class="dl-item ${cls}">
+            <span class="dl-left" data-due="${d.due}">${fmtLeft(left)}</span>
+            <div class="dl-info"><div class="dl-victim" title="${escHtml(d.victim)}">${escHtml(d.victim)}</div>
+                <div class="dl-meta">${escHtml(d.site)} · ${escHtml(when)} · by ${escHtml(d.added_by)}</div></div>
+            <button class="btn btn-red btn-sm" onclick="untrack('${encodeURIComponent(d.id)}')" title="Stop tracking">✕</button>
+        </li>`;
+    }).join('');
+}
+function tickDeadlines() {
+    const now = Date.now() / 1000;
+    document.querySelectorAll('.dl-left[data-due]').forEach(el => {
+        const left = +el.dataset.due - now;
+        el.textContent = fmtLeft(left);
+        el.closest('.dl-item').classList.toggle('soon', left > 0 && left < 3600);
+    });
+}
+async function loadDeadlines() {
+    try { DEADLINES = (await api('/api/deadlines')).deadlines || []; renderDeadlines(); } catch (e) {}
+}
+async function trackEntry(id, btn) {
+    const t = TRACK_BLOCKS[id];
+    if (!t) return;
+    const existing = DEADLINES.find(d => !d.done && d.url === t.url && d.block === t.block);
+    if (existing) { await untrack(encodeURIComponent(existing.id)); btn.classList.remove('on'); return; }
+    let data = await api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen });
+    if (data.need_date) {
+        const due = prompt("Couldn't find a deadline in this entry.\nEnter it (UTC), e.g. 2026-12-05 03:55 or 2d 4h:");
+        if (!due) return;
+        data = await api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen, due });
+    }
+    if (data.ok) {
+        btn.classList.add('on');
+        toast('⏰ Tracking: ' + new Date(data.deadline.due * 1000).toLocaleString());
+        loadDeadlines();
+    } else toast(data.error || 'Could not track that', 'error');
+}
+async function untrack(encId) {
+    await api('/api/deadlines', 'DELETE', { id: decodeURIComponent(encId) });
+    toast('Stopped tracking');
+    loadDeadlines();
+}
+
+// ─── Settings popup (1.6.1) ───
+function showPane(key) {
+    document.querySelectorAll('.set-pane').forEach(p => p.classList.toggle('active', p.dataset.pane === key));
+    document.querySelectorAll('.set-tab').forEach(t => {
+        const on = t.dataset.pane === key;
+        t.classList.toggle('active', on);
+        if (on) t.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    document.querySelector('.set-body').scrollTop = 0;
+    try { localStorage.setItem('webmon_settings_pane', key); } catch (e) {}
+    if (key === 'bot') loadBot();
+}
+function openSettings(key) {
+    let pane = key;
+    if (!pane) { try { pane = localStorage.getItem('webmon_settings_pane'); } catch (e) {} }
+    if (!document.querySelector(`.set-pane[data-pane="${pane}"]`)) pane = 'general';
+    document.getElementById('settingsModal').classList.add('open');
+    document.body.style.overflow = 'hidden';
+    showPane(pane);
+}
+function closeSettings() {
+    document.getElementById('settingsModal').classList.remove('open');
+    document.body.style.overflow = '';
+}
+function updateTabDots() {
+    document.querySelectorAll('.set-dot').forEach(d => d.classList.toggle('on', !!CFG[d.dataset.flag]));
+}
+
+// ─── Log ───
+async function fetchLog() {
+    const data = await api('/api/log');
+    const container = document.getElementById('logContainer');
+    if (!data.lines || data.lines.length === 0) return;
+    // Only auto-follow when the user is already at (or near) the bottom.
+    // If they've scrolled up to read something, hold their position instead
+    // of yanking them back down on every 5s refresh.
+    const pinned = (container.scrollHeight - container.scrollTop - container.clientHeight) < 40;
+    const prevTop = container.scrollTop;
+    container.innerHTML = data.lines.map(l =>
+        `<div class="log-line"><span class="log-ts">${l.ts}</span> <span class="log-${l.level}">[${l.level}]</span> ${escHtml(l.msg)}</div>`
+    ).join('');
+    container.scrollTop = pinned ? container.scrollHeight : prevTop;
+}
+
+function clearLog() {
+    api('/api/log', 'DELETE');
+    document.getElementById('logContainer').innerHTML = '<div class="empty-state"><div class="icon">▸</div>Log cleared</div>';
+}
+
+document.getElementById('newUrl').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
+document.getElementById('newNick').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
+document.getElementById('newKeyword').addEventListener('keypress', e => { if (e.key === 'Enter') addKeyword(); });
+document.getElementById('newRlKw').addEventListener('keypress', e => { if (e.key === 'Enter') addRlKw(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeSettings(); } });
+
+// ─── Tor ───
+async function checkTor() {
+    const data = await api('/api/tor/status');
+    const badge = document.getElementById('torBadge');
+    badge.className = data.running ? 'status-badge running' : 'status-badge stopped';
+}
+
+async function startTor() {
+    toast('Starting Tor…');
+    const data = await api('/api/tor/start', 'POST');
+    if (data.ok) toast('Tor is running'); else toast('Failed to start Tor', 'error');
+    checkTor();
+}
+
+
+// Compact keyword chips (replaces the one-per-row list)
+function renderKeywords() {
+    const list = document.getElementById('kwList');
+    const kws = CFG.keywords || [];
+    if (!kws.length) { list.innerHTML = '<li class="empty-state">No keywords watched</li>'; return; }
+    list.innerHTML = kws.map((k, i) => {
+        const firedOn = Object.entries(STATE || {})
+            .filter(([u, s]) => (s.keywords_fired || []).some(f => f.toLowerCase() === k.toLowerCase()))
+            .map(([u]) => nick(u) || u);
+        const tip = firedOn.length ? 'Already alerted on: ' + firedOn.join(', ') : 'Watching';
+        return `<li class="kw-chip${firedOn.length ? ' fired' : ''}" title="${escHtml(tip)}">${escHtml(k)}${firedOn.length ? ' ●' : ''}<button class="kw-x" onclick="removeKeyword(${i})" title="Remove">✕</button></li>`;
+    }).join('');
+}
+
+// ─── In-app update (1.5.2) ───
+async function checkUpdate(force) {
+    try {
+        const d = await api('/api/update/check' + (force ? '?force=1' : ''));
+        const btn = document.getElementById('updateBtn');
+        if (d.ok && d.behind > 0) {
+            btn.style.display = '';
+            btn.title = `${d.behind} new commit${d.behind > 1 ? 's' : ''} on ${d.branch}: ${d.latest}`;
+        } else {
+            btn.style.display = 'none';
+        }
+    } catch (e) { /* offline: leave as is */ }
+}
+
+// 1.5.5: check GitHub right now instead of waiting for the 10-min poll
+async function checkUpdateNow() {
+    const b = document.getElementById('checkUpdBtn');
+    b.disabled = true; b.textContent = '…';
+    try {
+        const d = await api('/api/update/check?force=1');
+        const btn = document.getElementById('updateBtn');
+        if (d.ok && d.behind > 0) {
+            btn.style.display = '';
+            btn.title = `${d.behind} new commit${d.behind > 1 ? 's' : ''} on ${d.branch}: ${d.latest}`;
+            toast(`Update available: ${d.latest || d.behind + ' new commit(s)'}`);
+        } else if (d.ok) {
+            btn.style.display = 'none';
+            toast('Up to date');
+        } else {
+            toast('Update check failed: ' + (d.error || 'unknown error'), 'error');
+        }
+    } catch (e) {
+        toast('Update check failed', 'error');
+    }
+    b.disabled = false; b.textContent = '⟳';
+}
+
+async function applyUpdate() {
+    const btn = document.getElementById('updateBtn');
+    if (!confirm('Update webmon now?\n\n' + (btn.title || '') + '\n\nThe app restarts; monitoring resumes on its own.')) return;
+    const before = (await api('/api/version')).version;
+    const r = await api('/api/update/apply', 'POST');
+    if (!r.ok) { toast(r.error || 'Update failed', 'error'); return; }
+    btn.textContent = 'UPDATING…'; btn.disabled = true;
+    toast('Updating… the page reloads when it\'s back');
+    const started = Date.now();
+    const poll = setInterval(async () => {
+        try {
+            const v = (await api('/api/version')).version;
+            if (v && v !== before) { clearInterval(poll); location.reload(); return; }
+        } catch (e) { /* restarting */ }
+        if (Date.now() - started > 120000) {
+            clearInterval(poll);
+            btn.textContent = 'UPDATE'; btn.disabled = false;
+            let tail = '';
+            try { tail = ((await api('/api/update/log')).log || '').trim().split('\n').slice(-1)[0]; } catch (e) {}
+            toast('Update didn\'t finish: ' + (tail || 'check journalctl -u webmon'), 'error');
+        }
+    }, 2000);
+}
+
+// Init
+bindSettings();
+loadDeadlines();
+setInterval(loadDeadlines, 30000);
+setInterval(tickDeadlines, 1000);
+if (location.hash === '#settings') openSettings();
+// Tab dots follow the older (non data-cfg) on/off boxes straight away too
+[['tgEnabled', 'telegram_enabled'], ['kwEnabled', 'keyword_alerts_enabled'], ['haEnabled', 'ha_webhook_enabled']]
+    .forEach(([id, key]) => document.getElementById(id).addEventListener('change', e => { CFG[key] = e.target.checked; updateTabDots(); }));
+loadBot();
+setInterval(loadBot, 30000);
+loadConfig();
+fetchLog();
+checkTor();
+logInterval = setInterval(() => { fetchLog(); }, 5000);
+setInterval(loadConfig, 15000);
+setInterval(checkTor, 30000);
+checkUpdate();
+setInterval(checkUpdate, 600000);
+</script>
+</body>
+</html>

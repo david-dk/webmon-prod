@@ -38,12 +38,35 @@ Options:
 cd ~/webmon && ./update.sh
 ```
 
-Pulls `main`, checks the code parses, installs new packages if
+Pulls `main`, checks the code compiles and loads, installs new packages if
 `requirements.txt` changed, restarts the service and prints old → new version.
+If the check fails the service is not restarted, so the running version stays up.
 To switch to (or roll back to) a tagged release: `./update.sh v1.2`.
 
 Your sites, keywords, history and screenshots live outside the code folder,
 and `.env` isn't tracked by git, so updates never touch them.
+
+## Code layout
+
+`webmon_gui.py` only starts the app (the service runs it). The code is in the
+`webmon/` package, one module per job, and the dashboard page is
+`templates/index.html`:
+
+| Module | Does |
+|---|---|
+| `core` | config, state, paths, version, logging, shared helpers |
+| `engine` | fetch / render pages, blocks, diff, the check loop |
+| `records` | victim records, facts, change types, crops, cards |
+| `telegram` | Telegram, keyword matching, escalation, Home Assistant |
+| `discord_out` | Discord webhook alerts, status board, digest |
+| `discord_channels` | bot-made channels, "Set up Discord for me" |
+| `discord_bot` | the optional bot: slash commands and buttons |
+| `deadlines` | deadline tracking, reminders, #deadlines |
+| `rlive` | ransomware.live lookups and feeds |
+| `web` | Flask dashboard and routes, in-app updater |
+
+`python3 tests/smoke_test.py . pkg /tmp/out.json` runs a full mocked
+scenario (nothing is sent anywhere) and fails if any step errors.
 
 ## Settings (`.env`)
 
@@ -106,7 +129,7 @@ the GUI is all it takes, even if the site moves to a new onion address.
 | `inc_news` | INC's Next.js blog ("INC / Blog", post cards) | Victim name + excerpt, one line per post. View counters, dates and photo links are ignored. Waits for at least 5 cards; fewer is a failed load. |
 
 Force one on a site with `"profile": "inc_news"` under `sites`. Profiles are in
-`SITE_PROFILES` in `webmon_gui.py`.
+`SITE_PROFILES` in `webmon/engine.py`.
 
 ## Per-site settings
 

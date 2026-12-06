@@ -1,5 +1,22 @@
 # Changelog
 
+## v2.5.0 (2026-12-06)
+
+Housekeeping release: nothing you see or get alerted about changes.
+
+- The code is split out of the single 7,900-line `webmon_gui.py` into a
+  `webmon/` package with one module per job (see "Code layout" in the
+  README), and the dashboard page is now `templates/index.html`.
+  `webmon_gui.py` still starts it, so the service and `install.sh` are
+  unchanged.
+- Code was moved, not rewritten. Checked with a mocked end-to-end run
+  (checks, alerts, status board, digest, deadlines, every dashboard route)
+  against 2.4.1: identical output apart from the version number. That run
+  is now `tests/smoke_test.py`.
+- `update.sh` now compiles every module and loads the app before restarting,
+  so a broken update stops with the old version still running (it used to
+  check `webmon_gui.py` only). Rolling back to an older version still works.
+
 ## v2.4.1 (2026-12-05)
 
 - Entries pushed onto page 2 are no longer reported as removed. When new

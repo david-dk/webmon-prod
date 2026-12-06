@@ -46,6 +46,15 @@ say "now at $(git log -1 --format='%h %s')"
 say "checking the new code is valid Python"
 "$VENV/bin/python3" -c "import ast,sys; ast.parse(open('webmon_gui.py').read())" \
   || die "webmon_gui.py doesn't parse. Service NOT restarted. Roll back: ./update.sh <previous tag>"
+# 2.5.0+: the code lives in the webmon/ package. Compile every file and load
+# it once, so a broken module stops here instead of after the restart.
+# (Skipped when rolling back to a version from before the package existed.)
+if [ -f webmon/__init__.py ]; then
+  "$VENV/bin/python3" -m compileall -q webmon_gui.py webmon >/dev/null \
+    || die "the new code doesn't compile. Service NOT restarted. Roll back: ./update.sh <previous tag>"
+  "$VENV/bin/python3" -c "import webmon.web" \
+    || die "the new code doesn't load. Service NOT restarted. Roll back: ./update.sh <previous tag>"
+fi
 
 if [ -f requirements.txt ] && [ "$(sha1sum requirements.txt | cut -d" " -f1)" != "$REQ_BEFORE" ]; then
   say "requirements changed, installing"

@@ -1,0 +1,1298 @@
+"""webmon.engine: Fetching / rendering pages, turning them into blocks, diffing, and the
+check loop (process_url, monitor_loop, start/stop, pause, priority).
+
+Split out of webmon_gui.py in 2.5.0: the code was moved, not changed.
+"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+import time
+from datetime import datetime
+from urllib.parse import unquote, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+monitor_thread = None
+monitor_running = False
+monitor_lock = threading.Lock()
+_next_check_at = None   # 1.6: epoch seconds of the next scheduled cycle (status board)
+
+
+def tor_new_circuit(cfg):
+    """Best-effort: ask Tor for fresh circuits via the control port so the next
+    render doesn't reuse a stuck/slow circuit. Returns True on success. No-op
+    (False) if the control port isn't enabled/reachable — retries then just
+    reuse the current circuit, as before.
+    """
+    import socket
+    host = "127.0.0.1"
+    port = int(cfg.get("tor_control_port", 9051))
+    password = cfg.get("tor_control_password", "")
+    try:
+        s = socket.create_connection((host, port), timeout=5)
+        s.settimeout(5)
+
+        def cmd(line):
+            s.sendall((line + "\r\n").encode())
+            return s.recv(2048).decode(errors="replace")
+
+        if password:
+            resp = cmd(f'AUTHENTICATE "{password}"')
+        else:
+            cookie_hex = ""
+            for path in ("/run/tor/control.authcookie", "/var/run/tor/control.authcookie"):
+                try:
+                    with open(path, "rb") as fh:
+                        cookie_hex = fh.read().hex()
+                    break
+                except Exception:
+                    continue
+            resp = cmd(f"AUTHENTICATE {cookie_hex}" if cookie_hex else "AUTHENTICATE")
+
+        if not resp.startswith("250"):
+            s.close()
+            return False
+        resp = cmd("SIGNAL NEWNYM")
+        s.close()
+        return resp.startswith("250")
+    except Exception:
+        return False
+
+
+def render_page(url, cfg, screenshot_path=None):
+    """Load a page in a headless browser so JavaScript-rendered content
+    (React SPAs like the INC disclosures list) is present, and optionally
+    save a full-page screenshot in the same pass. Returns the rendered HTML.
+
+    Raises on failure so callers can fall back to a plain requests fetch.
+    """
+    from playwright.sync_api import sync_playwright
+    # Use the proxy from config (dev 1.1 fix). Playwright wants socks5://,
+    # not socks5h://, so normalise it.
+    proxy = cfg.get("tor_proxy", "socks5h://127.0.0.1:9050").replace("socks5h", "socks5")
+    launch_args = [f"--proxy-server={proxy}"] if is_onion(url) else []
+    if is_onion(url):
+        try:
+            requests.get(url, proxies={"http": cfg["tor_proxy"], "https": cfg["tor_proxy"]},
+                         timeout=120, headers={"User-Agent": "Mozilla/5.0"})
+        except Exception:
+            pass
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=launch_args)
+        try:
+            # Present as Tor Browser (Firefox ESR) rather than headless Chromium;
+            # some onion apps / their data APIs behave differently otherwise.
+            page = browser.new_page(
+                viewport={"width": 1280, "height": 900},
+                user_agent="Mozilla/5.0 (Windows NT 10.0; rv:115.0) Gecko/20100101 Firefox/115.0",
+            )
+            wait_until = cfg.get("render_wait_until", "domcontentloaded")
+            page.goto(url, timeout=int(cfg.get("goto_timeout_ms", 120000)), wait_until=wait_until)
+
+            # SPA sites (React/Vite, like INC) only render after their JS runs,
+            # so waiting for 'load' can time out over Tor while assets hang.
+            # Wait for the actual content selector instead when one is set;
+            # that's what proves the page is really rendered.
+            wait_sel = (cfg.get("render_wait_selector") or "").strip()
+            if wait_sel:
+                try:
+                    page.wait_for_selector(wait_sel, timeout=int(cfg.get("render_wait_timeout_ms", 45000)))
+                except Exception:
+                    pass  # selector absent is expected on non-SPA sites; DOM-settle handles readiness
+
+            # Count wait: existence of one element isn't proof the list loaded
+            # (on INC, .announcement__container sits on EVERY row, so the wait
+            # above fires on the first row while the rest are still streaming).
+            # When a row selector + count are set for this site, poll until at
+            # least that many rows exist before hashing / screenshotting.
+            count_sel = (cfg.get("render_wait_count_selector") or "").strip()
+            count_n = int(cfg.get("render_wait_count", 0) or 0)
+            if count_sel and count_n > 0:
+                try:
+                    page.wait_for_function(
+                        "([sel, n]) => document.querySelectorAll(sel).length >= n",
+                        arg=[count_sel, count_n],
+                        timeout=int(cfg.get("render_wait_timeout_ms", 45000)),
+                    )
+                except Exception:
+                    pass  # bounded; the retry loop + collapse guard still protect the check
+            page.wait_for_timeout(int(cfg.get("render_delay_ms", 1500)))
+
+            # Let late content / lazy images finish before we hash and shoot.
+            # Bounded on purpose: networkidle rarely fully settles over Tor, so
+            # cap the wait and proceed regardless once the timeout is hit.
+            try:
+                page.wait_for_load_state(
+                    "networkidle",
+                    timeout=int(cfg.get("screenshot_settle_timeout_ms", 15000)),
+                )
+            except Exception:
+                pass
+
+            # Wait for the DOM to stop mutating. This is what handles the INC
+            # spinner: when the loading ring is replaced by real rows, the
+            # element count jumps, then settles. Selector-agnostic so it works
+            # across sites. Bounded so a live-updating page can't hang it.
+            try:
+                cap = int(cfg.get("render_stabilize_timeout_ms", 30000))
+                interval, need_stable, waited, stable, prev = 700, 2, 0, 0, -1
+                while waited < cap:
+                    count = page.evaluate("document.querySelectorAll('*').length")
+                    if count == prev:
+                        stable += 1
+                        if stable >= need_stable:
+                            break
+                    else:
+                        stable = 0
+                    prev = count
+                    page.wait_for_timeout(interval)
+                    waited += interval
+            except Exception:
+                pass
+
+            # 1.2: profile wait. A site with no count wait of its own may still
+            # be a known layout (e.g. INC's new blog, added by URL in the GUI).
+            # Its loading skeleton is static, so the DOM-settle above can finish
+            # before any post arrives. If the page matches a profile and has
+            # fewer than the profile's rows, wait for them now.
+            if not count_sel:
+                for pname, prof in SITE_PROFILES.items():
+                    pset = prof["settings"]
+                    psel = pset.get("render_wait_count_selector")
+                    pn = int(pset.get("render_wait_count", 0) or 0)
+                    if not psel or pn <= 0:
+                        continue
+                    try:
+                        if not page.query_selector(prof["detect"]):
+                            continue
+                        page.wait_for_function(
+                            "([sel, n]) => document.querySelectorAll(sel).length >= n",
+                            arg=[psel, pn],
+                            timeout=int(pset.get("render_wait_timeout_ms", 60000)),
+                        )
+                        page.wait_for_timeout(1500)   # let the rest of the list land
+                    except Exception:
+                        pass   # bounded; the retry loop + min-blocks guard handle it
+                    break
+
+            html = page.content()
+
+            if screenshot_path:
+                # This site pins content in a position:fixed, fixed-height,
+                # overflow:scroll wrapper, so the document stays one screen
+                # tall and full_page only grabs the frame. Return the wrapper
+                # to normal flow so full_page captures everything.
+                try:
+                    page.add_style_tag(content="""
+                        .container-wrapper {
+                            position: static !important;
+                            height: auto !important;
+                            max-height: none !important;
+                            overflow: visible !important;
+                        }
+                        html, body { height: auto !important; overflow: visible !important; }
+                    """)
+                    page.wait_for_timeout(800)   # let layout reflow / lazy images load
+                except Exception:
+                    pass
+                page.screenshot(path=screenshot_path, full_page=True)
+                save_boxes(page, screenshot_path)   # 2.0: where each line sits, for per-victim crops
+
+            return html
+        finally:
+            browser.close()
+
+
+def save_snapshot(url, html, cfg, do_screenshot=True):
+    """Save HTML, extracted text, and (optionally) a screenshot for a URL.
+
+    do_screenshot=False when the caller already rendered the page in the
+    browser this cycle, so we don't launch a second browser pass.
+    """
+    fname = url_to_filename(url)
+    # Save HTML
+    with open(os.path.join(SNAPSHOT_DIR, fname + ".html"), "w", encoding="utf-8") as f:
+        f.write(html)
+    # Save extracted text so we can diff against it next time
+    try:
+        text = "\n".join(content_blocks(html, cfg))
+        with open(os.path.join(SNAPSHOT_DIR, fname + ".txt"), "w", encoding="utf-8") as f:
+            f.write(text)
+    except Exception as e:
+        add_log("WARN", f"Could not store text snapshot for {url}: {e}")
+    # Take screenshot with Playwright (optional). API-mode sites have no page
+    # to shoot, so never launch a browser for them.
+    if do_screenshot and not cfg.get("api_url"):
+        try:
+            render_page(url, cfg, screenshot_path=os.path.join(SNAPSHOT_DIR, fname + ".png"))
+            add_log("INFO", f"Screenshot saved for {nickname_label(url)}")
+        except Exception as e:
+            add_log("WARN", f"Screenshot failed (HTML still saved): {e}")
+
+
+def nickname_label(url):
+    """Small helper for log lines: 'Nickname (url)' or just url."""
+    cfg = load_config()
+    nick = (cfg.get("nicknames", {}) or {}).get(url)
+    return f"{nick} ({url})" if nick else url
+
+
+def load_snapshot(url):
+    path = os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".html")
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    return None
+
+
+def load_text_snapshot(url):
+    path = os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".txt")
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    return None
+
+
+def screenshot_path(url):
+    return os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png")
+
+
+def has_screenshot(url):
+    return os.path.exists(os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png"))
+
+
+# 1.5.6: keep the screenshots from the last few changes per site, so a change
+# can be compared visually as well as by text. Oldest are purged as new ones
+# arrive. Stored under SNAPSHOT_DIR/history/<site hash>/<timestamp>.png.
+SHOT_HISTORY = 3
+_SHOT_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.png$")
+
+
+def shot_history_dir(url):
+    return os.path.join(SNAPSHOT_DIR, "history", url_to_filename(url))
+
+
+def archive_screenshot(url, ts):
+    """Copy the current screenshot into this site's history and purge old ones.
+
+    Skips a screenshot that wasn't taken this check (a failed render leaves the
+    previous image in place), so a history entry is never a stale picture.
+    """
+    src = os.path.join(SNAPSHOT_DIR, url_to_filename(url) + ".png")
+    try:
+        if not os.path.exists(src) or time.time() - os.path.getmtime(src) > 900:
+            return
+        d = shot_history_dir(url)
+        os.makedirs(d, exist_ok=True)
+        shutil.copy2(src, os.path.join(d, ts.replace(":", "-") + ".png"))
+        for old in sorted(f for f in os.listdir(d) if _SHOT_NAME_RE.match(f))[:-SHOT_HISTORY]:
+            os.remove(os.path.join(d, old))
+    except Exception as e:
+        add_log("WARN", f"Could not keep screenshot history for {url}: {e}")
+
+
+def list_shot_history(url):
+    """Newest first: [{"file": name, "ts": iso timestamp}]."""
+    d = shot_history_dir(url)
+    if not os.path.isdir(d):
+        return []
+    out = []
+    for f in sorted((f for f in os.listdir(d) if _SHOT_NAME_RE.match(f)), reverse=True):
+        day, clock = f[:-4].split("T")
+        out.append({"file": f, "ts": f"{day}T{clock.replace('-', ':')}"})
+    return out[:SHOT_HISTORY]
+
+
+# ─────────────────────────────────────────────
+# MONITOR ENGINE
+# ─────────────────────────────────────────────
+
+def is_onion(url):
+    try:
+        return urlparse(url).hostname.endswith(".onion")
+    except Exception:
+        return False
+
+
+def fetch_url(url, cfg):
+    proxies = {}
+    if is_onion(url):
+        proxies = {"http": cfg["tor_proxy"], "https": cfg["tor_proxy"]}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; rv:109.0) Gecko/20100101 Firefox/115.0"}
+    resp = requests.get(url, headers=headers, proxies=proxies, timeout=120)
+    resp.raise_for_status()
+    return resp.text
+
+
+# Elements that change on every fetch on common leak-site templates but carry
+# no real signal: the "time till publication" countdown and the page view
+# counter. These are ALWAYS stripped before hashing/diffing so the monitor only
+# fires on genuine updates (e.g. data actually being posted). Add your own here.
+ALWAYS_IGNORE_SELECTORS = [
+    ".timer_publicated",   # whole "Time till publication:" row (label + timer)
+    ".countdown-timer",    # the "2h : 22m" countdown itself (fallback)
+    # 1.2 backstop for INC's new blog if its profile ever stops matching:
+    ".lc-views",                    # "348 views" counter on each post card
+    '[class*="PostCard__Views"]',
+    '[class*="PhotoGallery__Counter"]',   # "1 / 21" image counter
+]
+
+
+def strip_volatile(soup):
+    """Remove known volatile, no-signal elements before hashing/diffing."""
+    for sel in ALWAYS_IGNORE_SELECTORS:
+        for tag in soup.select(sel):
+            tag.decompose()
+    # View counter: the number sits as loose text next to an eye icon, so it
+    # can't be hit by a plain CSS selector. Find the block via its icon image.
+    for img in soup.select("img.item_box__icon"):
+        if "eye.png" in (img.get("src") or "").lower():
+            parent = img.find_parent(class_="item_box-info__item")
+            if parent:
+                parent.decompose()
+    # CSRF tokens regenerate on every request (only matters in full-HTML mode)
+    for sel in ('meta[name="csrf-token"]', 'meta[name="csrf-param"]'):
+        for tag in soup.select(sel):
+            tag.decompose()
+    return soup
+
+
+# ─────────────────────────────────────────────
+# JSON API MODE (dev 1.39)
+# ─────────────────────────────────────────────
+# Some leak sites are React SPAs whose content arrives by XHR. Rendering them is
+# a lottery: a slow circuit gives you an empty shell, the shell gets stored as
+# the baseline, and the next good render looks like the whole page was just
+# added. Fetching the site's own JSON endpoint instead removes the lottery.
+# The request either returns data or raises, and there is no half-loaded state.
+
+_BOXDRAW_RE = re.compile(r"^[\s\u2500-\u257F\u2580-\u259F\u25A0-\u25FF=_*~^-]+$")
+
+
+def fetch_api(url, cfg):
+    """GET a JSON endpoint (over Tor for .onion) and return the parsed object."""
+    proxies = {}
+    if is_onion(url):
+        proxies = {"http": cfg["tor_proxy"], "https": cfg["tor_proxy"]}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; rv:115.0) Gecko/20100101 Firefox/115.0",
+        "Accept": "application/json",
+    }
+    resp = requests.get(url, headers=headers, proxies=proxies,
+                        timeout=int(cfg.get("goto_timeout_ms", 120000)) / 1000)
+    resp.raise_for_status()
+    return resp.text
+
+
+def _api_decode(value):
+    """These APIs return percent-encoded text ("PARTNERED%20HEALTH%20GROUP").
+    Decode it so alerts are readable, and fall back to the raw string if it
+    isn't actually encoded."""
+    try:
+        return unquote(str(value)).replace("\r", "").strip()
+    except Exception:
+        return str(value).strip()
+
+
+def _api_scalar(key, value):
+    """Render one leaf value. Epoch-millisecond timestamps become readable
+    dates, which matters because updatedAt is the backstop signal: it moves
+    whenever the actor touches the record, whatever else they changed."""
+    if isinstance(value, bool) or value is None:
+        return str(value)
+    if isinstance(value, int) and key.lower().endswith("at") and value > 10**11:
+        try:
+            return datetime.fromtimestamp(value / 1000).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return str(value)
+    if isinstance(value, (int, float)):
+        return str(value)
+    return _api_decode(value)
+
+
+def _api_flatten(node, path, ignore, out):
+    """Flatten JSON into "field: value" strings, one per leaf.
+
+    Lists are deliberately NOT indexed. If items were keyed by position, adding
+    one entry at the top would shift every index and the whole list would read
+    as changed. Without indices, an insert anywhere is exactly one added block,
+    which is what makes "they added one file" show up as one line in Telegram.
+    """
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k.lower() in ignore:
+                continue
+            _api_flatten(v, f"{path}.{k}" if path else k, ignore, out)
+    elif isinstance(node, list):
+        for v in node:
+            if isinstance(v, (dict, list)):
+                parts = []
+                _api_flatten(v, "", ignore, parts)
+                if parts:
+                    out.append(f"{path}: " + " | ".join(parts))
+            else:
+                out.append(f"{path}: {_api_scalar(path, v)}")
+    else:
+        out.append(f"{path}: {_api_scalar(path.split('.')[-1], node)}")
+
+
+def _inc_date(ms):
+    """INC's leakAt. Real dates are epoch ms; unpublished posts carry a
+    placeholder in year 1111/1112, which reads as 'date not set'."""
+    try:
+        d = datetime.fromtimestamp(int(ms) / 1000)
+    except Exception:
+        return "date not set"
+    return "date not set" if d.year < 2000 else f"published {d:%Y-%m-%d}"
+
+
+def inc_list_blocks(payload):
+    """One block per INC victim from /announcements:
+    "Name (CC) | published 2026-11-12 | Encrypted, Proof | first 300 chars".
+    Name first so keyword matches and alerts read naturally. Deliberately
+    leaves out views, ids, revenue, updatedAt and the total count, so only a
+    new post, a removal, or an edit to what's shown counts as a change. A post
+    going from 'date not set' to 'published' shows as that row changing."""
+    rows = payload.get("announcements") if isinstance(payload, dict) else payload
+    blocks, seen = [], set()
+    for a in rows or []:
+        if not isinstance(a, dict):
+            continue
+        comp = a.get("company") or {}
+        name = _api_decode(comp.get("company_name") or "").strip() or "(no name)"
+        cc = _api_decode(comp.get("country") or "").strip()
+        cats = ", ".join(_api_decode(c) for c in (a.get("categories") or []))
+        desc = a.get("description") or ""
+        if isinstance(desc, list):
+            desc = " ".join(_api_decode(x) for x in desc)
+        else:
+            desc = _api_decode(desc)
+        desc = _WS_RE.sub(" ", desc).strip()
+        if len(desc) > 300:
+            desc = desc[:300] + "…"
+        parts = [f"{name} ({cc})" if cc else name, _inc_date(a.get("leakAt"))]
+        if cats:
+            parts.append(cats)
+        if desc:
+            parts.append(desc)
+        b = " | ".join(parts)
+        if b not in seen:
+            seen.add(b)
+            blocks.append(b)
+    return blocks
+
+
+def api_blocks(raw, cfg):
+    """Turn a stored JSON response into diffable content blocks."""
+    if not raw:
+        return []
+    if raw.lstrip()[:1] not in ("{", "["):
+        return []   # a stored HTML snapshot from before API mode: no blocks
+    try:
+        data = json.loads(raw)
+    except Exception as e:
+        add_log("WARN", f"API response was not valid JSON: {e}")
+        return []
+    # Unwrap the usual envelope so the API's own status line ("Success: got
+    # announcement.") never enters the diff. That message was the single
+    # biggest source of phantom changes before 1.39.
+    if isinstance(data, dict) and "payload" in data:
+        data = data["payload"]
+
+    if cfg.get("api_format") == "inc_list":
+        return inc_list_blocks(data)
+
+    ignore = {str(k).lower() for k in cfg.get("api_ignore_fields", [])}
+    ignore_text = {s.strip().lower() for s in cfg.get("ignore_text", []) if s.strip()}
+
+    raw_blocks = []
+    _api_flatten(data, "", ignore, raw_blocks)
+
+    blocks, seen = [], set()
+    for b in raw_blocks:
+        b = _WS_RE.sub(" ", b).strip()
+        body = b.split(":", 1)[-1].strip()
+        # Drop empty fields, ASCII-art rules from the write-up, and anything on
+        # the ignore list. Keeps the diff to lines a human would call content.
+        # ignore_text is matched against the WHOLE block ("field: value"), not
+        # the bare value. The global list exists for HTML page furniture, and
+        # it contains "Proof" - matching on the value alone would silently
+        # swallow this site's categories field, which is real signal.
+        if (len(b) < 3 or not body or _BOXDRAW_RE.match(body)
+                or b.lower() in ignore_text or b in seen):
+            continue
+        seen.add(b)
+        blocks.append(b)
+    return blocks
+
+
+def content_blocks(raw, cfg):
+    """Blocks for a stored response: JSON in API mode, HTML otherwise."""
+    if cfg.get("api_url"):
+        return api_blocks(raw, cfg)
+    return segment_blocks(raw, with_profile(cfg, raw))
+
+
+def extract_content(html, cfg):
+    """Flat text used for the change hash (preserves original detection behaviour)."""
+    # API mode: hash exactly the blocks the diff compares, so volatile fields
+    # (visits) can't move the hash and re-fire a check with an empty diff.
+    if cfg.get("api_url"):
+        return "\n".join(api_blocks(html, cfg))
+    cfg = with_profile(cfg, html)
+    # When a site defines block_selectors, the blocks ARE the content: hash
+    # exactly what the diff compares. This keeps the hash stable against page
+    # furniture (e.g. INC's per-row view counters) that plain get_text includes.
+    if cfg.get("block_selectors"):
+        return "\n".join(segment_blocks(html, cfg))
+    soup = BeautifulSoup(html, "html.parser")
+    for sel in cfg.get("ignore_selectors", []):
+        for tag in soup.select(sel):
+            tag.decompose()
+    strip_volatile(soup)
+    selectors = cfg.get("watch_selectors", [])
+    if selectors:
+        parts = []
+        for sel in selectors:
+            for tag in soup.select(sel):
+                parts.append(tag.get_text(separator=" ", strip=True) if cfg["text_only"] else str(tag))
+        return "\n".join(parts)
+    if cfg["text_only"]:
+        return soup.get_text(separator=" ", strip=True)
+    return str(soup)
+
+
+# Block-level segmentation + smart diff
+# ─────────────────────────────────────────────
+BLOCK_TAGS = [
+    "p", "li", "tr", "td", "article", "section", "blockquote",
+    "h1", "h2", "h3", "h4", "h5", "h6", "dd", "dt", "figcaption", "div",
+]
+_NOISE_RE = re.compile(r"^[\s\d:.\-/|,]+$")  # pure numbers / dates / separators
+_REL_TIME_RE = re.compile(
+    r"\b\d+\s+(second|minute|hour|day|week|month|year)s?\s+ago\b", re.I
+)
+# City-clock widgets. Some sites render the city and the time as ONE block
+# ("New York 01:03 am"); others split them into two blocks ("New York" +
+# "06:11 am"). Catch both: the combined form, and a standalone time.
+_CLOCK_RE = re.compile(r"^[A-Za-z .'/-]+\s+\d{1,2}:\d{2}\s*(am|pm)?$", re.I)
+_TIME_ONLY_RE = re.compile(r"^\d{1,2}:\d{2}(:\d{2})?\s*(am|pm)?$", re.I)
+# Per-entry view counters ("Views 1698") tick on every fetch on leak-site
+# templates and would otherwise flag as changes forever.
+_VIEWS_RE = re.compile(
+    r"^("
+    r"views?\s*[:\-]?\s*[\d.,]+\s*[km]?"                 # "Views 1698", "views: 1.2k"
+    r"|[\d.,]+\s*[km]?\s*views?"                          # "1698 views", "1.2k views"
+    r"|[\U0001F440\U0001F441\u2764\U0001F525]\ufe0f?\s*[\d.,]+\s*[km]?"  # eye/heart/fire icon + number
+    r")$",
+    re.I,
+)
+_WS_RE = re.compile(r"\s+")
+
+
+def _is_noise_block(text):
+    return bool(
+        _NOISE_RE.match(text)
+        or _REL_TIME_RE.search(text)
+        or _CLOCK_RE.match(text)
+        or _TIME_ONLY_RE.match(text)
+        or _VIEWS_RE.match(text)
+    )
+
+
+# ─────────────────────────────────────────────
+# SITE PROFILES (1.2)
+# ─────────────────────────────────────────────
+# A profile is a bundle of per-site settings for a known site LAYOUT,
+# recognised from the page itself rather than from its URL. That way a site
+# that moves to a new onion address keeps working, and you can add it in the
+# GUI without editing any config.
+#
+# Applied automatically when the page matches "detect" and the site has no
+# explicit block_selectors / api_url of its own. Can also be forced with
+# "profile": "<name>" in that site's entry under "sites".
+SITE_PROFILES = {
+    # INC's new blog ("INC | Blog", Next.js + styled-components, Nov 2026).
+    # Each post is <a class="PostCard__Card-…"> with a title (victim name),
+    # an excerpt, and a footer with the date and a view counter. The view
+    # counter ticks on every visit, which is what made the generic extractor
+    # report "changes" every check. Only title + excerpt are compared, joined
+    # into ONE block per post, so a new post is one added line. Class names
+    # carry a build hash suffix (PostCard__Title-sc-4cca6cad-3), so selectors
+    # match the stable prefix only and survive a redeploy.
+    "inc_news": {
+        "label": "INC blog (post cards)",
+        "hint": 'aria-label="Incorporated"',
+        "detect": 'nav[class*="SiteHeader__Nav"] span[aria-label="Incorporated"]',
+        "settings": {
+            "block_selectors": ['a[class*="PostCard__Card"]'],
+            "block_fields": ['[class*="PostCard__Title"]', '[class*="PostCard__Excerpt"]'],
+            "render_wait_count_selector": 'a[class*="PostCard__Card"]',
+            "render_wait_count": 5,
+            "render_wait_timeout_ms": 60000,
+            "render_min_blocks": 5,      # the loading skeleton has 0 cards
+            "render_attempts": 3,
+            "render_retry_delay_ms": 12000,
+            "new_circuit_between_attempts": True,
+        },
+    },
+}
+
+
+def detect_profile(html):
+    """Name of the SITE_PROFILES entry this page matches, or ""."""
+    if not html or html.lstrip()[:1] in ("{", "["):
+        return ""
+    candidates = [n for n, p in SITE_PROFILES.items() if p["hint"] in html]
+    if not candidates:
+        return ""
+    soup = BeautifulSoup(html, "html.parser")
+    for n in candidates:
+        if soup.select_one(SITE_PROFILES[n]["detect"]):
+            return n
+    return ""
+
+
+def with_profile(cfg, html):
+    """cfg with an auto-detected profile applied, if the site doesn't already
+    define its own extraction."""
+    if cfg.get("api_url") or cfg.get("block_selectors") or cfg.get("profile"):
+        return cfg
+    name = detect_profile(html)
+    if not name:
+        return cfg
+    return {**cfg, **SITE_PROFILES[name]["settings"], "profile": name}
+
+
+def format_signature(cfg):
+    """Fingerprint of HOW a site's content is extracted. When it changes (API
+    mode switched on, a profile detected, new selectors) the old baseline is in
+    a different block format, and diffing across it would report the whole
+    page as changed. process_url re-baselines quietly instead."""
+    parts = [cfg.get("api_url") or "", cfg.get("api_format") or "",
+             cfg.get("profile") or "",
+             json.dumps(cfg.get("block_selectors") or []),
+             json.dumps(cfg.get("block_fields") or [])]
+    return hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:12]
+
+
+def segment_blocks(html, cfg):
+    """Break a page into meaningful text blocks (posts, rows, paragraphs).
+
+    A new forum post / listing is typically one block, so comparing block
+    sets between checks surfaces genuinely new content instead of a wall of
+    text. Respects ignore_selectors and watch_selectors when present.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    for sel in cfg.get("ignore_selectors", []):
+        for t in soup.select(sel):
+            t.decompose()
+    strip_volatile(soup)
+
+    roots = []
+    for sel in cfg.get("watch_selectors", []):
+        roots.extend(soup.select(sel))
+    if not roots:
+        roots = [soup]
+
+    ignore_text = {s.strip().lower() for s in cfg.get("ignore_text", []) if s.strip()}
+
+    # Per-site explicit blocks: each matched element is one block. This replaces
+    # the generic leaf-div heuristic for sites whose real content lives in
+    # elements the heuristic can't reach (e.g. INC's victim names are plain
+    # <span>s inside divs that also hold category icons, so no leaf div ever
+    # contains them). No line-split fallback on purpose: an empty result here
+    # means the list didn't render, which is exactly what the retry loop and
+    # collapse guard need to see.
+    block_sels = cfg.get("block_selectors") or []
+    if block_sels:
+        fields = cfg.get("block_fields") or []
+        excludes = cfg.get("block_exclude_selectors") or []
+        blocks, seen = [], set()
+        for sel in block_sels:
+            for el in soup.select(sel):
+                for ex in excludes:
+                    for t in el.select(ex):
+                        t.decompose()
+                if fields:
+                    # 1.2: build the block from named parts only (e.g. title +
+                    # excerpt), so footers like view counters never get in.
+                    parts = []
+                    for f in fields:
+                        sub = el.select_one(f)
+                        if sub:
+                            t = _WS_RE.sub(" ", sub.get_text(separator=" ", strip=True)).strip()
+                            if t:
+                                parts.append(t)
+                    text = " | ".join(parts)
+                else:
+                    text = _WS_RE.sub(" ", el.get_text(separator=" ", strip=True)).strip()
+                if (len(text) < 3 or _is_noise_block(text)
+                        or text.lower() in ignore_text or text in seen):
+                    continue
+                seen.add(text)
+                blocks.append(text)
+        return blocks
+
+    blocks = []
+    seen = set()
+    for root in roots:
+        for el in root.find_all(BLOCK_TAGS):
+            # Only keep leaf-ish blocks (no nested block children) to avoid
+            # counting a post and its container as two separate items.
+            if el.find(BLOCK_TAGS):
+                continue
+            text = _WS_RE.sub(" ", el.get_text(separator=" ", strip=True)).strip()
+            if (len(text) < 3 or _is_noise_block(text)
+                    or text.lower() in ignore_text or text in seen):
+                continue
+            seen.add(text)
+            blocks.append(text)
+
+    # Fallback: nothing structural found, split on lines
+    if not blocks:
+        flat = soup.get_text(separator="\n", strip=True)
+        for line in flat.split("\n"):
+            line = _WS_RE.sub(" ", line).strip()
+            if (len(line) >= 3 and not _is_noise_block(line)
+                    and line.lower() not in ignore_text and line not in seen):
+                seen.add(line)
+                blocks.append(line)
+    return blocks
+
+
+# 1.6.2: live countdown timers ("Time remaining: 0d 17h 51m 55s", "17h 51m",
+# "02:14:09") tick on every check, so the same line looked new every time.
+# They're masked for COMPARISON only: the block text shown in alerts is
+# unchanged, and a real change elsewhere in the line (e.g. a new publication
+# deadline date) still counts as a change.
+_DUR = r"(?:{n}\s*(?:d|days?)\b[\s:,]*)?(?:{n}\s*(?:h|hrs?|hours?)\b[\s:,]*)?(?:{n}\s*(?:m|mins?|minutes?)\b[\s:,]*)?(?:{n}\s*(?:s|secs?|seconds?)\b)?".format(n=r"\d+")
+_COUNTDOWN_RE = re.compile(
+    r"(?<![\w:])(?=\d+\s*(?:d|days?|h|hrs?|hours?|m|mins?|minutes?)\b[\s:,]*\d)" + _DUR  # 0d 17h 51m 55s
+    + r"|\b\d{1,3}:\d{2}:\d{2}\b",                                                     # 17:51:55 style
+    re.I,
+)
+
+
+def _normalize(block):
+    block = _REL_TIME_RE.sub("<time> ago", block)
+    block = _COUNTDOWN_RE.sub("<countdown>", block)
+    return block.strip().lower()
+
+
+def _clip(text):
+    return text if len(text) <= MAX_BLOCK_CHARS else text[:MAX_BLOCK_CHARS] + " …"
+
+
+def compute_change(old_blocks, new_blocks):
+    """Return {added, removed, truncated} comparing two block lists."""
+    old_norm = {_normalize(b) for b in old_blocks}
+    new_seen = {}
+    for b in new_blocks:
+        new_seen.setdefault(_normalize(b), b)
+    old_seen = {}
+    for b in old_blocks:
+        old_seen.setdefault(_normalize(b), b)
+
+    added = [orig for norm, orig in new_seen.items() if norm not in old_norm]
+    removed = [orig for norm, orig in old_seen.items() if norm not in new_seen]
+
+    truncated = False
+    if len(added) > MAX_DIFF_BLOCKS:
+        added = added[:MAX_DIFF_BLOCKS]
+        truncated = True
+    if len(removed) > MAX_DIFF_BLOCKS:
+        removed = removed[:MAX_DIFF_BLOCKS]
+        truncated = True
+
+    return {
+        "added": [_clip(b) for b in added],
+        "removed": [_clip(b) for b in removed],
+        "truncated": truncated,
+    }
+
+
+def content_hash(content):
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def detect_seizure(cfg, old_blocks, new_blocks):
+    """Look for law-enforcement seizure banner phrases.
+
+    Returns (new_hits, present): phrases that are on the page now but were not
+    before, and whether any phrase is on the page at all (used to re-arm).
+    """
+    phrases = [p.strip().lower() for p in cfg.get("seizure_phrases", []) if p and p.strip()]
+    if not phrases:
+        return [], False
+    new_text = "\n".join(new_blocks).lower()
+    old_text = "\n".join(old_blocks).lower()
+    present = [p for p in phrases if p in new_text]
+    new_hits = [p for p in present if p not in old_text]
+    return new_hits, bool(present)
+
+
+# ─────────────────────────────────────────────
+# SHARED CHECK LOGIC (used by loop + manual check + Discord bot)
+# ─────────────────────────────────────────────
+
+def process_url(url, cfg, state, manual=False):
+    """Check one URL, update its state entry in place. Returns short status."""
+    tag = "[Manual] " if manual else ""
+    label = nickname_for(cfg, url)
+    add_log("INFO", f"{tag}Checking: {label}")
+
+    old_html = load_snapshot(url)
+    scfg = effective_cfg(cfg, url)   # global config + this site's overrides
+
+    # Reliability: figure out how many content blocks a fully-loaded page should
+    # have (based on the last good snapshot, plus an optional floor), then retry
+    # the render until we get a complete page or run out of attempts. Each retry
+    # is a fresh page load, so a transient Tor/render failure gets another shot
+    # instead of the whole check being skipped.
+    # 1.2: if the last snapshot was a known layout, use that profile's
+    # settings (retries, floor) from the first attempt.
+    if old_html and not scfg.get("api_url"):
+        scfg = with_profile(scfg, old_html)
+    baseline_n = len(content_blocks(old_html, scfg)) if old_html else 0
+    floor = int(scfg.get("render_min_blocks", 0))
+    expected = max(floor, baseline_n // 2)
+    attempts = max(1, int(scfg.get("render_attempts", 1)))
+    shot = screenshot_path(url)
+
+    html = None
+    rendered = False
+
+    # dev 1.39: API mode short-circuits the whole render ladder. No browser, no
+    # wait selectors, no partial-load guessing. Note the screenshot gallery tile
+    # for these sites stays stale by design; detection was the priority.
+    api_url = (scfg.get("api_url") or "").strip()
+    if api_url:
+        html = fetch_api(api_url, scfg)
+        rendered = True   # nothing to screenshot; don't launch a browser pass
+        add_log("INFO", f"{label}: fetched JSON API "
+                        f"({len(content_blocks(html, scfg))} fields)")
+
+    attempt = 0
+    while not api_url and attempt < attempts:
+        attempt += 1
+        rendered = False
+        if scfg.get("use_browser", True):
+            try:
+                html = render_page(url, scfg, screenshot_path=shot)
+                rendered = True
+            except Exception as e:
+                add_log("WARN", f"Browser render failed for {label} "
+                                f"(attempt {attempt}/{attempts}): {e} - using plain fetch")
+                html = fetch_url(url, scfg)
+        else:
+            html = fetch_url(url, scfg)
+
+        # 1.2: first time a known layout is seen (new site added in the GUI),
+        # pick up its profile so retries and the floor apply to this check.
+        pcfg = with_profile(scfg, html)
+        if pcfg is not scfg:
+            scfg = pcfg
+            floor = int(scfg.get("render_min_blocks", 0))
+            expected = max(floor, baseline_n // 2)
+            attempts = max(attempts, int(scfg.get("render_attempts", 1)))
+            add_log("INFO", f"{label}: recognised layout "
+                            f"'{SITE_PROFILES[scfg['profile']]['label']}'")
+
+        got = len(content_blocks(html, scfg))
+        # Good enough, or out of attempts, or no baseline to compare against.
+        if got >= expected or expected <= 0 or attempt >= attempts:
+            if attempts > 1 and attempt > 1 and expected > 0 and got >= expected:
+                add_log("INFO", f"{label}: page loaded fully on attempt {attempt} ({got} items)")
+            break
+        add_log("INFO", f"{label}: page only partly loaded ({got} of ~{expected} expected) "
+                        f"on attempt {attempt}/{attempts} - waiting, then retrying…")
+        if scfg.get("new_circuit_between_attempts") and is_onion(url):
+            if tor_new_circuit(scfg):
+                add_log("INFO", f"{label}: switched to a fresh Tor circuit for the next try")
+        time.sleep(max(0, int(scfg.get("render_retry_delay_ms", 5000))) / 1000)
+
+    content = extract_content(html, scfg)
+    h = content_hash(content)
+    prev = state.get(url) or {}
+    fmt = format_signature(scfg)
+
+    now = datetime.now().isoformat(timespec="seconds")
+
+    # 1.2: minimum-content guard. A site with a floor (render_min_blocks) that
+    # came back below it is a failed load: the INC skeleton with no cards, an
+    # API error page, a Tor timeout. Never baseline it and never diff it. This
+    # also covers the FIRST check, which the collapse guard can't (it needs an
+    # existing baseline), so a half-loaded first visit can't become the
+    # baseline and turn the next good load into "53 new posts".
+    got = len(content_blocks(html, scfg))
+
+    # 1.6: seizure / takedown check runs BEFORE the load guards below. A
+    # seizure banner is a tiny page, so they would otherwise write it off as a
+    # failed load and you'd never hear about it. Fires once per site, re-arms
+    # when the wording disappears again.
+    if cfg.get("seizure_detection", True) and prev.get("hash"):
+        sz_new, sz_present = detect_seizure(
+            cfg, content_blocks(old_html, scfg) if old_html else [], content_blocks(html, scfg))
+        if sz_new and not prev.get("seizure_alerted"):
+            add_log("ALERT", f"🚔 POSSIBLE SEIZURE on {label}: {', '.join(sz_new)}")
+            _safe(notify_seizure, cfg, url, sz_new, content_blocks(html, scfg))
+            prev = {**prev, "seizure_alerted": now}
+        elif not sz_present and prev.get("seizure_alerted"):
+            prev = {k: v for k, v in prev.items() if k != "seizure_alerted"}
+
+    if floor > 0 and got < floor:
+        add_log("WARN", f"{label}: page didn't load fully ({got} items, need at least "
+                        f"{floor}) - skipped this check"
+                        + (" and kept the last good copy" if prev.get("hash") else ""))
+        state[url] = {**prev, "last_checked": now, "status": "error"}
+        return "error"
+
+    # 1.2: extraction format changed since the stored baseline (API mode
+    # switched on, a layout profile recognised, new selectors). Diffing across
+    # formats would flag every line, so store a fresh baseline quietly.
+    if prev.get("hash") and prev.get("fmt") != fmt:
+        save_snapshot(url, html, scfg, do_screenshot=not rendered)
+        state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline"}
+        add_log("INFO", f"{label}: how this site is read has changed, so a fresh baseline "
+                        f"was stored without alerting ({got} items)")
+        return "baseline"
+
+    if not prev or "hash" not in prev:
+        save_snapshot(url, html, scfg, do_screenshot=not rendered)
+        state[url] = {
+            "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline",
+            "history": prev.get("history", []),
+            "last_diff": prev.get("last_diff"),
+            "last_changed": prev.get("last_changed"),
+            "keywords_fired": prev.get("keywords_fired", []),
+            "checks": prev.get("checks", []),
+        }
+        archive_screenshot(url, now)
+        add_log("INFO", f"Baseline stored for {label} (hash: {h[:12]}…)")
+        return "baseline"
+
+    if prev["hash"] != h:
+        old_blocks = content_blocks(old_html, scfg) if old_html else []
+        new_blocks = content_blocks(html, scfg)
+        diff = compute_change(old_blocks, new_blocks)
+
+        # 2.4.1: entries that only slid onto the next page aren't "removed".
+        if cfg.get("ignore_paged_out", True) and diff["removed"] and diff["added"]:
+            drop = set(_safe(paged_out_blocks, old_html, html, scfg, diff, url) or [])
+            if drop:
+                diff["paged_out"] = [b for b in diff["removed"] if b in drop]
+                diff["removed"] = [b for b in diff["removed"] if b not in drop]
+                n_po = len(diff["paged_out"])
+                add_log("INFO", f"{label}: {n_po} older entr{'y' if n_po == 1 else 'ies'} moved to the next "
+                                f"page - not reported as removed")
+
+        # Hash moved but the meaningful block diff is empty: whitespace,
+        # attribute noise, volatile bits not caught by the flat hash, or
+        # render-to-render reflow. Update the stored hash + snapshot so it
+        # stops re-firing, but do NOT alert.
+        if not diff["added"] and not diff["removed"]:
+            save_snapshot(url, html, scfg, do_screenshot=False)
+            add_log("INFO", f"No real change for {label} (only page furniture shifted) - not alerting")
+            state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "ok"}
+            return "ok"
+
+        # Collapse guard: the rendered content dropped to almost nothing while
+        # the baseline had substantial content. Almost always a failed or
+        # half-finished render (empty SPA shell, spinner, dropped Tor
+        # connection, requests fallback showing only a title) rather than a
+        # real mass-deletion. Fires even if the shell left one stray block
+        # (e.g. just "Lynx"). Keep the baseline, don't alert, don't overwrite.
+        if (old_blocks and len(old_blocks) >= 4
+                and len(new_blocks) <= max(1, len(old_blocks) // 3)):
+            add_log("WARN", f"{label}: page didn't load fully this time "
+                            f"(only {len(new_blocks)} of ~{len(old_blocks)} items came through) - "
+                            f"skipped this check and kept the last good copy")
+            state[url] = {**prev, "last_checked": now, "status": "error",
+                          "last_error": f"Page only partly loaded ({len(new_blocks)} of ~{len(old_blocks)} items)"}
+            if cfg.get("discord_partial_load_notices") and _dc_enabled(cfg):
+                _safe(dc_ops, cfg, f"🌫️ {label}: partial load skipped",
+                      f"Only {len(new_blocks)} of ~{len(old_blocks)} items came through, so this check "
+                      f"was skipped and the last good copy kept.", DC_GREY)
+            return "error"
+
+        save_snapshot(url, html, scfg, do_screenshot=not rendered)
+        archive_screenshot(url, now)
+
+        history = list(prev.get("history", []))
+        history.insert(0, {"ts": now, "added": diff["added"],
+                           "removed": diff["removed"], "truncated": diff["truncated"]})
+        history = history[:HISTORY_LIMIT]
+
+        n_add, n_rem = len(diff["added"]), len(diff["removed"])
+        add_log("ALERT", f"⚡ CHANGE: {label}  (+{n_add} new, -{n_rem} removed)")
+
+        # Keyword watch: fire a separate high-priority alert if a watched name
+        # appears in the NEW content. Fires once per keyword per site (tracked
+        # in state), so you're told the moment it drops without being spammed
+        # on every later check. This is an EXTRA alert; the normal change alert
+        # below still goes out regardless.
+        fired = list(prev.get("keywords_fired", []))
+        klog = list(prev.get("keyword_log", []))
+        hits = []
+        if cfg.get("keyword_alerts_enabled") and diff["added"]:
+            watch = [k for k in cfg.get("keywords", []) if k.strip().lower() not in
+                     {f.strip().lower() for f in fired}]
+            hits = match_keywords(diff["added"], watch)
+
+        # dev 1.39: the second escalation path. A priority site escalates on
+        # EVERY change with no keyword involved and no fire-once, because for a
+        # page you're deliberately watching, the second update matters as much
+        # as the first. Keywords stay fire-once so they can't spam you.
+        is_priority = bool(scfg.get("priority"))
+
+        reason = None
+        if hits and is_priority:
+            reason = "keyword_and_priority"
+        elif hits:
+            reason = "keyword"
+        elif is_priority:
+            reason = "priority"
+
+        if reason:
+            kw_names = ", ".join(sorted({k for k, _ in hits})) if hits else ""
+            if hits:
+                add_log("ALERT", f"🚨 KEYWORD MATCH on {label}: {kw_names}")
+            if is_priority:
+                add_log("ALERT", f"🚨 PRIORITY SITE UPDATED: {label}")
+            # One Telegram alert covering whichever path(s) fired.
+            kok, kdetail = notify_escalation(cfg, url, diff, hits, reason)
+            if kok:
+                add_log("INFO", f"Priority alert sent to keyword channel ({reason})")
+            else:
+                add_log("ERROR", f"Priority alert FAILED ({reason}): {kdetail}")
+            # Wake-me-up: fire the Home Assistant webhook too. Independent of
+            # the Telegram result, so a Telegram outage can't stop the lights,
+            # and a dead HA can't stop the Telegram alert.
+            if cfg.get("ha_webhook_enabled"):
+                hok, hdetail = notify_ha_webhook(cfg, url, hits, reason=reason, diff=diff)
+                if hok:
+                    add_log("INFO", f"Home Assistant webhook fired ({reason})")
+                else:
+                    add_log("ERROR", f"Home Assistant webhook FAILED: {hdetail}")
+            # 1.6: same escalation to the loud Discord channel (role ping).
+            if _dc_enabled(cfg):
+                dok, ddetail = _safe(dc_notify_escalation, cfg, url, diff, hits, reason) or (False, "error")
+                add_log("INFO" if dok else "ERROR",
+                        f"Discord escalation {'sent' if dok else 'FAILED'} ({reason}): {ddetail}")
+            fired.extend(k for k, _ in hits)
+            for k, b in hits:
+                klog.insert(0, {"ts": now, "kw": k, "block": _clip(b)})
+            if is_priority:
+                klog.insert(0, {"ts": now, "kw": "priority update", "block": ""})
+            klog = klog[:KEYWORD_LOG_LIMIT]
+
+        # 2.0: what the change means, victim by victim (presentation only)
+        items = []
+        if cfg.get("discord_smart_alerts", True):
+            items = _safe(describe_change, old_html, html, scfg, diff, url, now) or []
+        state[url] = {
+            **prev,   # 1.6: keep health / seizure bookkeeping across changes
+            "hash": h, "fmt": fmt, "last_checked": now, "last_changed": now,
+            "status": "changed", "last_diff": diff, "history": history,
+            "keywords_fired": fired, "keyword_log": klog,
+            "checks": prev.get("checks", []),
+            "last_items": items,
+        }
+        ok, detail = notify_change(cfg, url, diff)
+        if ok:
+            add_log("INFO", "Telegram notification + screenshot sent")
+        elif cfg.get("telegram_enabled"):
+            add_log("ERROR", f"Telegram failed: {detail}")
+        if _dc_enabled(cfg) and (diff["added"] or cfg.get("discord_alert_removals", True)):
+            dok, ddetail = _safe(dc_notify_change, cfg, url, diff, state[url]) or (False, "error")
+            add_log("INFO" if dok else "ERROR",
+                    f"Discord alert {'sent' if dok else 'FAILED'}: {ddetail}")
+        return "changed"
+
+    # No change
+    add_log("INFO", f"No change: {label} (hash: {h[:12]}…)")
+    state[url] = {**prev, "last_checked": now, "status": "ok"}
+    return "ok"
+
+
+def record_check(state, url, up):
+    """1.5: append one up/down result to the site's recent-checks strip."""
+    entry = state.get(url) or {}
+    checks = list(entry.get("checks", []))
+    checks.append({"ts": datetime.now().isoformat(timespec="seconds"), "up": bool(up)})
+    entry["checks"] = checks[-UPTIME_CHECKS:]
+    state[url] = entry
+
+
+def _check_one(url, cfg, state, manual=False):
+    """Check one site: in-flight guard, uptime strip, error capture, and (1.6)
+    the Discord site-down / recovered tracking. Shared by the scheduled loop,
+    CHECK NOW and the Discord bot."""
+    label = nickname_for(cfg, url)
+    tag = "[Manual] " if manual else ""
+    try:
+        if not _acquire_check(url):
+            add_log("INFO", f"{tag}{label}: a check is already running, skipping this one")
+            return "busy"
+        try:
+            result = process_url(url, cfg, state, manual=manual)
+            record_check(state, url, result != "error")
+        finally:
+            _release_check(url)
+    except Exception as e:
+        add_log("ERROR", f"Error checking {label}: {e}")
+        entry = state.get(url, {})
+        entry["status"] = "error"
+        entry["last_checked"] = datetime.now().isoformat(timespec="seconds")
+        state[url] = entry
+        record_check(state, url, False)
+        _safe(record_check_result, cfg, state, url, "error", str(e))
+        return "error"
+    _safe(record_check_result, cfg, state, url, result)
+    return result
+
+
+def monitor_loop():
+    global monitor_running, _next_check_at
+    while monitor_running:
+        cfg = load_config()
+        loaded_at = time.time()
+        state = load_state()
+        paused = set(cfg.get("paused_urls", []))
+        _safe(watch_tor, cfg)
+
+        if not cfg["urls"]:
+            add_log("WARN", "No URLs configured, sleeping…")
+        else:
+            for url in cfg["urls"]:
+                if url in paused:
+                    add_log("INFO", f"Skipping paused site: {nickname_for(cfg, url)}")
+                    continue
+                _check_one(url, cfg, state, manual=False)
+            apply_pending_kw_resets(state, loaded_at)
+            save_state(state)
+
+        interval = cfg.get("interval_seconds", 1800)
+        _next_check_at = _now_epoch() + int(interval)
+        _safe(dc_update_status_board, cfg, state)
+        add_log("INFO", f"Next check in {interval}s ({interval // 60} min)")
+        for i in range(interval):
+            if not monitor_running:
+                break
+            if i % 60 == 0:
+                _safe(maybe_send_digest, load_config())
+            time.sleep(1)
+
+    _next_check_at = None
+    add_log("INFO", "Monitor stopped")
+
+
+def start_monitor(source="dashboard"):
+    global monitor_thread, monitor_running
+    with monitor_lock:
+        if monitor_running:
+            return False
+        monitor_running = True
+        monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
+        monitor_thread.start()
+        add_log("INFO", "Monitor started" + (f" ({source})" if source != "dashboard" else ""))
+    _in_background(dc_monitor_state, True, source)
+    return True
+
+
+def stop_monitor(source="dashboard"):
+    global monitor_running
+    with monitor_lock:
+        if not monitor_running:
+            return False
+        monitor_running = False
+        add_log("INFO", "Stopping monitor…" + (f" ({source})" if source != "dashboard" else ""))
+    _in_background(dc_monitor_state, False, source)
+    return True
+
+
+def start_manual_check(urls=None, source="dashboard"):
+    """CHECK NOW in the background. urls=None means every active site; an
+    explicit list (from the Discord bot) is checked even if paused."""
+    def do_check():
+        cfg = load_config()
+        loaded_at = time.time()
+        state = load_state()
+        paused = set(cfg.get("paused_urls", []))
+        for url in (urls or cfg["urls"]):
+            if urls is None and url in paused:
+                add_log("INFO", f"[Manual] Skipping paused site: {nickname_for(cfg, url)}")
+                continue
+            _check_one(url, cfg, state, manual=True)
+        apply_pending_kw_resets(state, loaded_at)
+        save_state(state)
+        _safe(dc_update_status_board, cfg, state)
+
+    if source != "dashboard":
+        add_log("INFO", f"Manual check requested ({source})")
+    threading.Thread(target=do_check, daemon=True).start()
+
+
+def set_paused(url, paused_flag=None):
+    """Pause / resume a site. paused_flag=None toggles. Returns new state or None."""
+    cfg = load_config()
+    if url not in cfg["urls"]:
+        return None
+    paused = cfg.setdefault("paused_urls", [])
+    now_paused = (url not in paused) if paused_flag is None else bool(paused_flag)
+    if now_paused and url not in paused:
+        paused.append(url)
+    elif not now_paused and url in paused:
+        paused.remove(url)
+    save_config(cfg)
+    add_log("INFO", f"{'Paused' if now_paused else 'Resumed'}: {nickname_for(cfg, url)}")
+    _in_background(refresh_discord_names)
+    return now_paused
+
+
+def set_priority(url, flag=None):
+    """Turn the priority flag on/off for one site. Stored under cfg["sites"][url]
+    so it travels with the site's other overrides. Returns new state or None."""
+    cfg = load_config()
+    if url not in cfg["urls"]:
+        return None
+    site = cfg.setdefault("sites", {}).setdefault(url, {})
+    now_priority = (not bool(site.get("priority"))) if flag is None else bool(flag)
+    site["priority"] = now_priority
+    save_config(cfg)
+    add_log("INFO", f"Priority {'ON' if now_priority else 'off'}: {nickname_for(cfg, url)}")
+    return now_priority
+
+
+# ── Names from other webmon modules ──────────────────────────────
+# Imported at the BOTTOM on purpose: by the time another module asks for
+# one of this module's names, everything above already exists, so the
+# modules can use each other without circular-import errors.
+from webmon.core import (
+    _acquire_check, _in_background, _release_check, _safe, add_log,
+    apply_pending_kw_resets, DC_GREY, effective_cfg, HISTORY_LIMIT, KEYWORD_LOG_LIMIT,
+    load_config, load_state, MAX_BLOCK_CHARS, MAX_DIFF_BLOCKS, nickname_for,
+    save_config, save_state, SNAPSHOT_DIR, UPTIME_CHECKS, url_to_filename,
+)  # noqa: E402
+from webmon.telegram import (
+    match_keywords, notify_change, notify_escalation, notify_ha_webhook,
+)  # noqa: E402
+from webmon.discord_out import (
+    _dc_enabled, _now_epoch, dc_monitor_state, dc_notify_change, dc_notify_escalation,
+    dc_ops, dc_update_status_board, maybe_send_digest, notify_seizure,
+    record_check_result, watch_tor,
+)  # noqa: E402
+from webmon.discord_channels import (
+    refresh_discord_names,
+)  # noqa: E402
+from webmon.records import (
+    describe_change, flag, paged_out_blocks, save_boxes,
+)  # noqa: E402
