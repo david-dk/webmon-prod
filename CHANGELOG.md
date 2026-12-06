@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.6.1 (2026-12-06)
+
+- Removed the brief's untriaged section (and its 👀 / ✅ Mark all buttons)
+  and the ✅ Reviewed button on new alerts. Reviewed buttons on alerts already
+  posted still work. ⏰ Track deadline and ⏸ Pause site are unchanged.
+
 ## v2.6.0 (2026-12-06)
 
 New, both off until you tick them (details in DISCORD_SETUP.md):

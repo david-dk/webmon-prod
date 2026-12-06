@@ -121,7 +121,6 @@ carry buttons:
 
 - **⏰ Track deadline** (one per new entry): start reminders for that victim.
   If webmon can't find a date in the entry, it asks you for one.
-- **✅ Reviewed**: marks the alert with your name and the time.
 - **⏸ Pause site**: pauses that site.
 
 Reminders arrive at 24 hours, 1 hour, and when the deadline passes. They go
@@ -173,7 +172,7 @@ Messages** (pinning the countdown board), then **Save Changes**.
 One post a day in a **☀️┃morning-brief** forum channel. The bot makes it in the
 webmon category the first time the brief is switched on. Each day is its own
 post, titled with the date and the headline numbers
-(`☀️ Mon 7 Dec · 🇦🇺🇳🇿 3 · ⏰ 2 · 📥 5`), so the forum list reads like a log.
+(`☀️ Mon 7 Dec · 🇦🇺🇳🇿 3 · ⏰ 2`), so the forum list reads like a log.
 
 Turn it on under **⚙ › Discord › What gets sent › ☀️ Morning brief**. Pick the
 hour, the city (Brisbane is AEST all year; Sydney, Melbourne and Hobart follow
@@ -184,16 +183,13 @@ posts one straight away (marked 🧪), and `/brief` previews it just for you.
 |---|---|
 | 🇦🇺🇳🇿 Overnight | Victims in your brief countries since the last brief, from your sites and ransomware.live. 👁️ = webmon had it first |
 | ⏰ Deadlines | Publication deadlines in the next 24 hours, tracked or not, as live countdowns |
-| 📥 Untriaged | New entries from the last 7 days not covered by a ✅ Reviewed click. 👀 lists them (only you see it); ✅ marks them all reviewed |
 | 📈 Movers | Groups that spiked against their 7-day average, went quiet, or are new; your sites that are down or show seizure wording |
 | 🔁 Re-listings | Victims a group has listed before, or that more than one group claims |
 | 🔭 Coverage | How many of ransomware.live's claims come from groups you monitor, the biggest gaps, and yesterday's head start |
 
 - It sends once a day, from the chosen hour until 5 hours after it, so a webmon
   that was off at 7:00 still sends when it starts.
-- Without the bot it goes to the daily digest channel, without buttons.
-- ✅ Reviewed counts from 2.6 on: clicks before the update weren't recorded,
-  so the first brief may show a backlog. Clear it with ✅ Mark all reviewed.
+- Without the bot it goes to the daily digest channel.
 - Movers, coverage and re-listings need ransomware.live on. "Quiet" and "new"
   groups need 14 days of data first.
 
@@ -234,4 +230,4 @@ so there are no extra API calls.
 
 - Config: `~/webmon_gui_config.json` (Discord settings are the keys starting with `discord_`)
 - Discord bookkeeping: `~/webmon_gui_state_discord.json` by default, or `WEBMON_DISCORD_STATE` in `.env` (thread IDs, status-board message ID, last digest date). Safe to delete; it is rebuilt.
-- 2.6: the same file holds the ✅ Reviewed times (`reviewed`) and the last brief date. The ransomware.live file (`~/webmon_gui_state_rlive.json`) holds the 35-day claims log and the head-start results.
+- 2.6: the same file holds the last brief date. The ransomware.live file (`~/webmon_gui_state_rlive.json`) holds the 35-day claims log and the head-start results.

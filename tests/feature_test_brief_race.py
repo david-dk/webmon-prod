@@ -7,7 +7,6 @@ Mocks ransomware.live and Discord, builds a small history, then checks:
   - claims from groups you don't monitor aren't raced
   - a victim already on the page at baseline isn't raced
   - the brief's sections hold what they should and fit Discord's limits
-  - ✅ Reviewed / Mark all reviewed change the untriaged count
   - the brief sends once a day inside its hour window
 
     python3 tests/feature_test_brief_race.py
@@ -157,28 +156,20 @@ b = brief.build_brief(cfg, core.load_state())
 emb = b["embeds"]
 text = json.dumps(emb, ensure_ascii=False)
 total = sum(discord_out._embed_len(e) for e in emb)
-check("7 embeds (header + 6 sections)", len(emb) == 7, len(emb))
+check("6 embeds (header + 5 sections)", len(emb) == 6, len(emb))
 check("fits in one Discord message", total <= 6000, total)
 check("AU/NZ: Kappa (webmon + ransomware.live)", "Kappa Partnered Health" in emb[1]["description"])
 check("AU/NZ: Omega (ransomware.live only)", "Omega Water Board" in emb[1]["description"])
 check("AU/NZ: webmon first marker", "webmon first" in emb[1]["description"])
 check("AU/NZ: US victims left out", "Old Baseline" not in emb[1]["description"])
 check("deadline in next 24h listed", "Kappa" in emb[2]["description"], emb[2]["description"])
-check("untriaged counts Kappa", b["counts"]["untriaged"] >= 1)
-check("cross-group: Omega also lockbit5", "lockbit5" in emb[5]["description"], emb[5]["description"])
-check("relisting: Sigma Freight", "Sigma Freight" in emb[5]["description"], emb[5]["description"])
-check("coverage line", "Your sites cover" in emb[6]["description"] and "qilin" in emb[6]["description"].lower(),
-      emb[6]["description"])
-check("head-start line in coverage", "Head start" in emb[6]["description"])
+check("no untriaged section", "Untriaged" not in text and "📥" not in b["thread_name"])
+check("cross-group: Omega also lockbit5", "lockbit5" in emb[4]["description"], emb[4]["description"])
+check("relisting: Sigma Freight", "Sigma Freight" in emb[4]["description"], emb[4]["description"])
+check("coverage line", "Your sites cover" in emb[5]["description"] and "qilin" in emb[5]["description"].lower(),
+      emb[5]["description"])
+check("head-start line in coverage", "Head start" in emb[5]["description"])
 check("thread name has the counts", "⏰ 1" in b["thread_name"], b["thread_name"])
-
-# 5. triage
-n_before = len(brief.untriaged(cfg, core.load_state()))
-brief.mark_reviewed(core.url_to_filename(AKIRA)[:12], NOW - 2 * 3600)
-n_after = len(brief.untriaged(cfg, core.load_state()))
-check("✅ Reviewed covers older entries", n_after < n_before or n_before == 0, (n_before, n_after))
-brief.mark_all_reviewed(cfg)
-check("Mark all reviewed empties the list", not brief.untriaged(cfg, core.load_state()))
 
 # 6. schedule: once a day inside the window
 tz = brief.brief_tz(cfg)

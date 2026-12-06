@@ -63,7 +63,7 @@ and `.env` isn't tracked by git, so updates never touch them.
 | `discord_bot` | the optional bot: slash commands and buttons |
 | `deadlines` | deadline tracking, reminders, #deadlines |
 | `rlive` | ransomware.live lookups and feeds |
-| `brief` | the morning brief, ✅ Reviewed memory |
+| `brief` | the morning brief |
 | `race` | head start (webmon vs ransomware.live), claims log |
 | `web` | Flask dashboard and routes, in-app updater |
 
@@ -222,8 +222,7 @@ others fall back to it.
   optional daily digest.
 - Optional bot: `/status /check /pause /resume /priority /screenshot /changes
   /digest /monitor /keyword /track /untrack /deadlines /search /group`. While
-  it's online, alerts carry ⏰ Track deadline, ✅ Reviewed and ⏸ Pause site
-  buttons.
+  it's online, alerts carry ⏰ Track deadline and ⏸ Pause site buttons.
 
 **Smart victim cards (2.0).** Alerts group each victim's lines into one card
 with website, size, country, sector, deadline and a screenshot cropped to that

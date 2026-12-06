@@ -481,7 +481,7 @@ def dc_notify_items(cfg, url, diff, entry, test=False):
 
 
 def _alert_buttons(cfg, url, new_blocks, seen_iso=None, labels=None):
-    """1.7: ⏰ per new entry (up to 9), then ✅ Reviewed and ⏸ Pause site."""
+    """1.7: ⏰ per new entry (up to 9), then ⏸ Pause site. (✅ Reviewed removed in 2.6.1.)"""
     if not _bot_can_post(cfg):
         return None
     shown = list(new_blocks)[:DC_MAX_CARDS]
@@ -489,8 +489,7 @@ def _alert_buttons(cfg, url, new_blocks, seen_iso=None, labels=None):
     labels = list(labels or shown)
     btns = [_btn("⏰", f"{i + 1}. {labels[i]}" if len(shown) > 1 else "Track deadline", f"t:{k}")
             for i, k in enumerate(keys)]
-    btns += [_btn("✅", "Reviewed", f"r:{url_to_filename(url)[:12]}", style=3),
-             _btn("⏸️", "Pause site", f"p:{url_to_filename(url)[:12]}")]
+    btns += [_btn("⏸️", "Pause site", f"p:{url_to_filename(url)[:12]}")]
     return _components(btns)
 
 

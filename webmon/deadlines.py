@@ -21,7 +21,7 @@ from webmon.core import (
 # ─────────────────────────────────────────────
 # When the Discord bot is online, change / keyword / deadline alerts are
 # posted BY THE BOT (same look, same channels as the webhooks) so they can
-# carry buttons: ⏰ Track deadline, ✅ Reviewed, ⏸ Pause site. If the bot is
+# carry buttons: ⏰ Track deadline, ⏸ Pause site. If the bot is
 # off or a post fails, the webhook sends it as before, just without buttons.
 #
 # Deadlines: you pick which victims to follow (⏰ in Discord or on the

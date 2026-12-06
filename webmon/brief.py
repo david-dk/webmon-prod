@@ -1,19 +1,16 @@
-"""webmon.brief: 2.6.0 morning brief, plus triage memory (✅ Reviewed).
+"""webmon.brief: 2.6 morning brief.
 
 One forum post a day in #morning-brief (default 07:00 Brisbane time, AEST),
 titled with the date and the headline numbers. Sections:
   1. AU/NZ (your brief countries) victims since the last brief
   2. Publication deadlines in the next 24 hours
-  3. Untriaged new entries, with 👀 Show me / ✅ Mark all reviewed buttons
-  4. Movers: groups that spiked, went quiet or are new; your sites down / seized
-  5. Re-listings and victims claimed by more than one group
-  6. Coverage: ransomware.live's claims vs the groups you monitor, + head start
+  3. Movers: groups that spiked, went quiet or are new; your sites down / seized
+  4. Re-listings and victims claimed by more than one group
+  5. Coverage: ransomware.live's claims vs the groups you monitor, + head start
 Everything comes from data webmon already has (history, deadlines, the
 ransomware.live claims log in webmon.race). The only extra calls are up to 15
 cached ransomware.live searches for re-listings.
 
-Triage: ✅ Reviewed on an alert now records, per site, the time of the alert
-it was clicked on. Entries a site reported after that time are "untriaged".
 """
 
 import re
@@ -27,7 +24,6 @@ except ImportError:   # Python < 3.9
 
 BRIEF_SECTION_CHARS = 900
 BRIEF_LOOKUPS = 15
-UNTRIAGED_DAYS = 7
 _ATTR_RE = re.compile(r"^[A-Za-z][A-Za-z ]{1,24}:\s")
 
 
@@ -95,49 +91,6 @@ def webmon_items(cfg, state, since, until=None, urls=None):
                             "deadline": f["deadline"], "site": nickname_for(cfg, u), "url": u,
                             "group": site_group(cfg, u), "t": t, "key": entry_key(u, g[0])})
     return out
-
-
-# ── Triage memory ────────────────────────────
-
-def mark_reviewed(site_hash, upto=None):
-    """✅ Reviewed on an alert: everything the site reported up to `upto` is reviewed."""
-    upto = int(upto or time.time())
-    with _dc_lock:
-        rt = _dc_load_rt()
-        rv = rt.setdefault("reviewed", {})
-        rv[site_hash] = max(upto, int(rv.get(site_hash, 0)))
-        _dc_save_rt(rt)
-
-
-def mark_all_reviewed(cfg, upto=None):
-    n = len(untriaged(cfg, load_state()))
-    for u in cfg.get("urls", []):
-        mark_reviewed(url_to_filename(u)[:12], upto)
-    return n
-
-
-def untriaged(cfg, state, days=UNTRIAGED_DAYS):
-    """New entries from the last `days` that no ✅ Reviewed click has covered."""
-    rv = _dc_load_rt().get("reviewed") or {}
-    floor = int(time.time()) - days * 86400
-    out = []
-    for u in cfg.get("urls", []):
-        since = max(floor, int(rv.get(url_to_filename(u)[:12], 0)) + 1)
-        out += webmon_items(cfg, state, since, urls=[u])
-    return sorted(out, key=lambda it: it["t"], reverse=True)
-
-
-def untriaged_embed(cfg, state=None):
-    items = untriaged(cfg, state if state is not None else load_state())
-    lines = [f"• **{_md(_trim(it['name'], 60))}** · {_md(it['site'])} · <t:{it['t']}:R>" for it in items[:30]]
-    if len(items) > 30:
-        lines.append(f"…and {len(items) - 30} more")
-    return {
-        "title": f"📥 Untriaged ({len(items)})",
-        "description": _trim("\n".join(lines) or "Nothing waiting. Everything new has been reviewed.", 4000),
-        "color": DC_AMBER if items else DC_GREEN,
-        "footer": {"text": f"New entries from the last {UNTRIAGED_DAYS} days not covered by a ✅ Reviewed click"},
-    }
 
 
 # ── Sections ─────────────────────────────────
@@ -344,31 +297,25 @@ def build_brief(cfg, state=None, since=None, now=None):
 
     n_local, local, local_names = sec_local(cfg, state, since, claims)
     n_dl, dls = sec_deadlines(cfg, state, now)
-    todo = untriaged(cfg, state)
     movers = sec_movers(cfg, state, claims, log_started, since, now)
     relist = sec_relistings(cfg, state, claims, since, now, local_names=local_names)
     cover = sec_coverage(cfg, claims, log_started, since)
 
-    chips = [f"{flags} {n_local} new", f"⏰ {n_dl} due", f"📥 {len(todo)} to triage"]
+    chips = [f"{flags} {n_local} new", f"⏰ {n_dl} due"]
     if relist:
         chips.append(f"🔁 {len(relist)}")
     head = {
         "title": f"☀️ Morning brief · {day}",
         "description": " · ".join(chips) + f"\nSince <t:{since}:f> (<t:{since}:R>).",
-        "color": DC_RED if n_local else (DC_AMBER if (n_dl or todo) else DC_GREEN),
+        "color": DC_RED if n_local else (DC_AMBER if n_dl else DC_GREEN),
         "timestamp": _utc_iso(),
         "footer": _footer(),
     }
-    tlines = [f"• **{_md(_trim(it['name'], 50))}** · {_md(it['site'])} · <t:{it['t']}:R>" for it in todo[:5]]
-    if not _bot_can_post(cfg):
-        tlines.append("_✅ Reviewed buttons need the Discord bot, so without it everything counts as untriaged._")
     sections = [
         (f"{flags} {', '.join(cc) or 'Local'} overnight ({n_local})",
          _lines_or(local, "Nothing new in your brief countries."), DC_RED if n_local else DC_GREY),
         (f"⏰ Deadlines in the next 24h ({n_dl})", _lines_or(dls, "No publication deadlines due."),
          DC_AMBER if n_dl else DC_GREY),
-        (f"📥 Untriaged ({len(todo)})", _lines_or(tlines, "Nothing waiting. Everything new has been reviewed."),
-         DC_AMBER if todo else DC_GREY),
         ("📈 Movers", _lines_or(movers, "No big moves, and every site is up."), DC_PURPLE if movers else DC_GREY),
         (f"🔁 Re-listings and cross-group claims ({len(relist)})",
          _lines_or(relist, "None spotted."), DC_PURPLE if relist else DC_GREY),
@@ -379,13 +326,9 @@ def build_brief(cfg, state=None, since=None, now=None):
         big = max(embeds[1:], key=lambda e: len(e["description"]))
         big["description"] = _trim(big["description"], max(80, len(big["description"]) - 200))
 
-    comps = None
-    if todo:
-        comps = _components([_btn("👀", "Show untriaged", "b:list"),
-                             _btn("✅", "Mark all reviewed", "B:all", style=3)])
-    name = f"☀️ {day} · {flags} {n_local} · ⏰ {n_dl} · 📥 {len(todo)}"
-    return {"embeds": embeds, "components": comps, "thread_name": _trim(name, 100),
-            "counts": {"local": n_local, "deadlines": n_dl, "untriaged": len(todo), "relistings": len(relist)}}
+    name = f"☀️ {day} · {flags} {n_local} · ⏰ {n_dl}"
+    return {"embeds": embeds, "components": None, "thread_name": _trim(name, 100),
+            "counts": {"local": n_local, "deadlines": n_dl, "relistings": len(relist)}}
 
 
 def brief_channel(cfg):
@@ -403,7 +346,7 @@ def brief_channel(cfg):
             if cat:
                 ent, err = _make_channel(cfg, gid, cat, "morning-brief",
                                          "One post a day: overnight victims in your countries, deadlines, "
-                                         "untriaged entries, movers, re-listings, coverage (webmon)",
+                                         "movers, re-listings, coverage (webmon)",
                                          iconed("morning-brief"), ch_type=15)
                 if ent:
                     rt = _dc_load_rt()
