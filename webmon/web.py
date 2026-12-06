@@ -165,6 +165,8 @@ def update_config():
         _in_background(refresh_discord_names)
     if any(k in data for k in ("discord_deadline_channel", "discord_deadline_webhook_url")):
         _in_background(update_deadline_board)
+    if any(k in data for k in ("morning_brief_enabled", "rlive_race_feed")):
+        _in_background(ensure_feature_channels)
     return jsonify({"ok": True})
 
 
@@ -381,6 +383,25 @@ def discord_digest():
         return _dc_result(False, "Set the leak alerts webhook first")
     ok, detail = dc_send_digest(cfg)
     return _dc_result(ok, "Digest sent" if ok else detail)
+
+
+@app.route("/api/discord/brief", methods=["POST"])
+def discord_brief():
+    cfg = load_config()
+    if not dc_valid_hook(cfg.get("discord_webhook_url")):
+        return _dc_result(False, "Set the leak alerts webhook first")
+    ok, detail = send_brief(cfg, by_hand=True)
+    return _dc_result(ok, detail)
+
+
+@app.route("/api/discord/headstart", methods=["POST"])
+def discord_headstart():
+    cfg = load_config()
+    if not rl_enabled(cfg):
+        return _dc_result(False, "Turn on ransomware.live first (it's what webmon is compared with)")
+    if not cfg.get("rlive_race_feed"):
+        return _dc_result(False, "Tick Head start under ransomware.live first")
+    return _dc_result(*update_race_board(cfg))
 
 
 @app.route("/api/discord/reset", methods=["POST"])
@@ -634,7 +655,7 @@ from webmon.deadlines import (
     start_deadline_loop, update_deadline_board,
 )  # noqa: E402
 from webmon.rlive import (
-    rl_validate,
+    rl_enabled, rl_validate,
 )  # noqa: E402
 from webmon.discord_channels import (
     _slug, auto_setup_discord, ensure_country_channels, refresh_discord_names,
@@ -644,3 +665,5 @@ from webmon.discord_bot import (
     bot_status, restart_bot, start_bot, stop_bot,
 )  # noqa: E402
 from webmon import engine as wm_engine  # noqa: E402  (monitor_running change at run time)
+from webmon.brief import ensure_feature_channels, send_brief  # noqa: E402
+from webmon.race import update_race_board  # noqa: E402

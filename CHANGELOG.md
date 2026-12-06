@@ -1,5 +1,27 @@
 # Changelog
 
+## v2.6.0 (2026-12-06)
+
+New, both off until you tick them (details in DISCORD_SETUP.md):
+
+- ☀️ Morning brief: one post a day in a #morning-brief forum (default 07:00
+  Brisbane time): AU/NZ victims overnight, deadlines in the next 24h,
+  untriaged entries with 👀 Show / ✅ Mark all reviewed buttons, movers
+  (spikes, quiet and new groups, sites down or seized), re-listings and
+  cross-group claims, and coverage against ransomware.live. ☀️ Send brief
+  now and `/brief` to preview.
+- 🏁 Head start: #head-start shows, for each new victim from a group you
+  monitor, whether webmon or ransomware.live saw it first and by how long
+  (⚡ win, 🐢 loss, 🤝 tie, ❌ miss after 48h), with a pinned 7 and 30-day
+  scoreboard. `/headstart` shows it on demand. Wins-only option.
+- ✅ Reviewed is now remembered per site (it used to only edit the message),
+  which is what the brief's untriaged count uses.
+- ransomware.live claims are kept for 35 days (claims log) for the above. No
+  extra API calls: it uses the existing poll. The re-listing check makes up
+  to 15 cached searches a day.
+- New modules webmon/brief.py and webmon/race.py, and
+  tests/feature_test_brief_race.py (31 checks, mocked).
+
 ## v2.5.0 (2026-12-06)
 
 Housekeeping release: nothing you see or get alerted about changes.

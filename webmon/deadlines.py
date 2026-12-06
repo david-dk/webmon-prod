@@ -302,6 +302,7 @@ def _deadline_loop():
         _safe(check_deadlines)
         _safe(rl_watch_keywords)
         _safe(rl_country_feed)
+        _safe(maybe_send_brief)                    # 2.6: once a day at the brief hour
         if time.time() - last_sync > 600:          # 1.8: keep group channels in step
             last_sync = time.time()
             cfg = load_config()
@@ -309,6 +310,7 @@ def _deadline_loop():
                 _safe(sync_group_channels, cfg)
             _safe(sync_thread_titles, cfg)
             _safe(ensure_country_channels, cfg)
+            _safe(ensure_feature_channels, cfg)    # 2.6: #morning-brief, #head-start
             if list_deadlines(include_done=False):
                 _safe(update_deadline_board, cfg)
         time.sleep(30)
@@ -421,3 +423,4 @@ from webmon.discord_channels import (
     _bot_can_manage, _bot_headers, _gc_lock, _guild_id, _make_channel,
     ensure_country_channels, iconed, sync_group_channels, sync_thread_titles,
 )  # noqa: E402
+from webmon.brief import ensure_feature_channels, maybe_send_brief  # noqa: E402

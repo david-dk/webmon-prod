@@ -12,6 +12,8 @@ Modules:
   discord_channels  bot-made channels and "Set up Discord for me"
   records           victim records, facts, change types, crops, cards
   discord_bot       the optional discord.py bot: commands and buttons
+  brief             2.6 morning brief and triage memory (✅ Reviewed)
+  race              2.6 head start (webmon vs ransomware.live), claims log
   web               Flask dashboard, routes, in-app updater, main()
 """
 

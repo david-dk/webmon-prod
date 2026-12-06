@@ -88,10 +88,10 @@ def _category(cfg, gid, name, channels=None):
     return (c or {}).get("id"), _perm_hint(err)
 
 
-def _make_channel(cfg, gid, cat_id, name, topic, display_name=None):
-    """Text channel + its own webhook (so alerts still arrive if the bot is offline)."""
+def _make_channel(cfg, gid, cat_id, name, topic, display_name=None, ch_type=0):
+    """Text channel (ch_type 15: forum) + its own webhook (so alerts still arrive if the bot is offline)."""
     h = _bot_headers(cfg)
-    body = {"name": display_name or _slug(name), "type": 0, "topic": _trim(topic, 1000)}
+    body = {"name": display_name or _slug(name), "type": ch_type, "topic": _trim(topic, 1000)}
     if cat_id:
         body["parent_id"] = cat_id
     ch, err = _dc_request("POST", f"{DISCORD_API}/guilds/{gid}/channels", body, headers=h)
@@ -363,6 +363,7 @@ SETUP_CATEGORY = "webmon"
 CHANNEL_ICONS = {
     "leak-alerts": "🔔", "keyword-hits": "🚨", "system": "⚙️", "status-board": "📊",
     "daily-digest": "🗞️", "deadlines": "⏰", "all-claims": "🌐", "rl-watch": "👀",
+    "morning-brief": "☀️", "head-start": "🏁",
 }
 
 

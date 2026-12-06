@@ -295,6 +295,20 @@ def _build_bot():
             return await deny(inter)
         await inter.response.send_message(embed=emb(build_digest_embed(load_config(), load_state())))
 
+    @tree.command(name="brief", description="Preview today's morning brief (only you see it)")
+    async def brief_cmd(inter: discord.Interaction):
+        if not allowed(inter):
+            return await deny(inter)
+        await inter.response.defer(ephemeral=True, thinking=True)
+        b = await asyncio.to_thread(build_brief, load_config())
+        await inter.followup.send(embeds=[emb(e) for e in b["embeds"]], ephemeral=True)
+
+    @tree.command(name="headstart", description="Head start scoreboard: webmon vs ransomware.live")
+    async def headstart_cmd(inter: discord.Interaction):
+        if not allowed(inter):
+            return await deny(inter)
+        await inter.response.send_message(embed=emb(build_race_board()))
+
     @tree.command(name="monitor", description="Start or stop scheduled monitoring")
     @app_commands.choices(action=[app_commands.Choice(name="start", value="start"),
                                   app_commands.Choice(name="stop", value="stop")])
@@ -435,7 +449,17 @@ def _build_bot():
                 content = ((inter.message.content or "")
                            + f"\n✅ Reviewed by **{_md(inter.user.display_name)}** <t:{_now_epoch()}:R>")
                 await inter.response.edit_message(content=content[:2000], view=view)
+                # 2.6: remember it, so the morning brief can count what's untriaged
+                mark_reviewed(arg, inter.message.created_at.timestamp())
                 add_log("INFO", f"Alert marked reviewed in Discord by {inter.user}")
+            elif act == "b":
+                e = await asyncio.to_thread(untriaged_embed, load_config())
+                await inter.response.send_message(embed=discord.Embed.from_dict(e), ephemeral=True)
+            elif act == "B":
+                n = await asyncio.to_thread(mark_all_reviewed, load_config())
+                await inter.response.send_message(
+                    f"✅ {inter.user.mention} marked {n} untriaged entr{'y' if n == 1 else 'ies'} as reviewed.")
+                add_log("INFO", f"All untriaged entries marked reviewed in Discord by {inter.user}")
             elif act == "p":
                 url = _url_by_hash(arg)
                 if not url:
@@ -666,3 +690,5 @@ from webmon.deadlines import (
 from webmon.rlive import (
     _rl_list, _v, rl_enabled, rl_get, rl_group, rl_interval, rl_search, rl_victim_line,
 )  # noqa: E402
+from webmon.brief import build_brief, mark_all_reviewed, mark_reviewed, untriaged_embed  # noqa: E402
+from webmon.race import build_race_board  # noqa: E402

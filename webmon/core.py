@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -123,6 +123,11 @@ DEFAULT_CONFIG = {
     "discord_status_board": True,         # one message that is edited every cycle
     "discord_digest_enabled": False,      # daily summary
     "discord_digest_hour": 8,             # local hour (0-23) to send the digest
+    # 2.6: morning brief, one forum post a day in #morning-brief (webmon/brief.py)
+    "morning_brief_enabled": False,
+    "morning_brief_hour": 7,              # hour (0-23) in morning_brief_tz
+    "morning_brief_tz": "Australia/Brisbane",   # AEST all year; Australia/Sydney follows daylight saving
+    "morning_brief_countries": "AU, NZ",  # the "overnight" section
     # ── Discord bot (optional: pip install discord.py) ───────────────────
     "discord_bot_enabled": False,
     "discord_bot_token": "",
@@ -139,6 +144,8 @@ DEFAULT_CONFIG = {
     "rlive_poll_minutes": 30,             # 1.8: how often ransomware.live is checked (1-30)
     "rlive_country_feed": False,          # 1.8: post new victims in these countries to their own channel
     "rlive_global_feed": False,           # 2.1: every new claim on ransomware.live -> #all-claims
+    "rlive_race_feed": False,             # 2.6: #head-start, webmon vs ransomware.live (webmon/race.py)
+    "rlive_race_losses": True,            # 2.6: also post losses and misses (off: wins only)
     "rlive_countries": "AU",
     "discord_country_webhook_url": "",    # used only if the bot can't create the country channel
     # dev 1.39: PRIORITY sites. Second, independent escalation path. Keywords

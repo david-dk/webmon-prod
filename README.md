@@ -63,10 +63,13 @@ and `.env` isn't tracked by git, so updates never touch them.
 | `discord_bot` | the optional bot: slash commands and buttons |
 | `deadlines` | deadline tracking, reminders, #deadlines |
 | `rlive` | ransomware.live lookups and feeds |
+| `brief` | the morning brief, ✅ Reviewed memory |
+| `race` | head start (webmon vs ransomware.live), claims log |
 | `web` | Flask dashboard and routes, in-app updater |
 
 `python3 tests/smoke_test.py . pkg /tmp/out.json` runs a full mocked
 scenario (nothing is sent anywhere) and fails if any step errors.
+`python3 tests/feature_test_brief_race.py` checks the brief and head start.
 
 ## Settings (`.env`)
 

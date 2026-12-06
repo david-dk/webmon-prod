@@ -731,6 +731,20 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                         <div><div class="toggle-title">📊 Live status board</div><div class="toggle-hint">One message edited after every check. Pin it in Discord.</div></div></label>
                     <label class="toggle"><input type="checkbox" data-cfg="discord_digest_enabled">
                         <div><div class="toggle-title">🗞️ Daily digest</div><div class="toggle-hint">Sent at <input type="number" min="0" max="23" data-cfg="discord_digest_hour" data-type="number" onclick="event.stopPropagation()">:00 (server time): new victims per actor, 7-day trend, keyword hits.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="morning_brief_enabled">
+                        <div><div class="toggle-title">☀️ Morning brief</div><div class="toggle-hint">One post a day in the #morning-brief forum (the bot makes it) at <input type="number" min="0" max="23" data-cfg="morning_brief_hour" data-type="number" onclick="event.stopPropagation()">:00
+                        <select class="form-select" data-cfg="morning_brief_tz" onclick="event.stopPropagation()" style="display:inline-block;width:auto;padding:2px 6px;font-size:11px;">
+                            <option value="Australia/Brisbane">Brisbane (AEST, no daylight saving)</option>
+                            <option value="Australia/Sydney">Sydney / Canberra (AEST / AEDT)</option>
+                            <option value="Australia/Melbourne">Melbourne (AEST / AEDT)</option>
+                            <option value="Australia/Hobart">Hobart (AEST / AEDT)</option>
+                            <option value="Australia/Adelaide">Adelaide (ACST / ACDT)</option>
+                            <option value="Australia/Darwin">Darwin (ACST)</option>
+                            <option value="Australia/Perth">Perth (AWST)</option>
+                            <option value="Pacific/Auckland">Auckland (NZST / NZDT)</option>
+                            <option value="UTC">UTC</option>
+                        </select>:
+                        victims in <input type="text" data-cfg="morning_brief_countries" onclick="event.stopPropagation()" placeholder="AU, NZ" style="width:70px;padding:2px 6px;font-size:11px;"> overnight, deadlines in the next 24h, untriaged entries (👀 / ✅ buttons), movers, re-listings and coverage. Best with ransomware.live on.</div></div></label>
                 </div>
 
                 <div class="sub">Seizure phrases (one per line)</div>
@@ -745,6 +759,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/sample', 'Sample alert sent')">🧪 Send sample alert</button>
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/statusboard', 'Status board updated')">📊 Post / refresh status board</button>
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/digest', 'Digest sent')">🗞️ Send digest now</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/brief', 'Brief sent')">☀️ Send brief now</button>
                     <button class="btn btn-ghost btn-sm" onclick="if(confirm('Forget saved forum threads and the status board message? Use this after moving webhooks to new channels.'))dcAction('/api/discord/reset', 'Reset')">↺ Reset threads</button>
                 </div>
             </div>
@@ -844,6 +859,18 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     <div class="toggle-hint">A catch-all: every new victim ransomware.live lists, every group and country, 10 to a message. No extra API calls. 🚨 marks keyword matches, amber marks your country channels, 👁️ means webmon already saw it. Can be busy: mute the channel if you only want to scroll it.</div></div>
                 </label>
 
+                <div class="sub">Head start</div>
+                <label class="toggle" style="margin-bottom:8px;">
+                    <input type="checkbox" data-cfg="rlive_race_feed">
+                    <div><div class="toggle-title">🏁 webmon vs ransomware.live in #head-start</div>
+                    <div class="toggle-hint">When a group you monitor posts a victim: ⚡ webmon saw it first (and by how long), 🐢 ransomware.live did, 🤝 within a minute, or ❌ webmon hadn't seen it 48h later. Uses ransomware.live's own "discovered" time. A pinned scoreboard keeps the 7 and 30-day totals. No extra API calls.</div></div>
+                </label>
+                <label class="toggle" style="margin-bottom:12px;">
+                    <input type="checkbox" data-cfg="rlive_race_losses">
+                    <div><div class="toggle-title">Post losses and misses too</div>
+                    <div class="toggle-hint">Off: only ⚡ wins are posted. The scoreboard always counts everything.</div></div>
+                </label>
+
                 <div class="sub">ransomware.live watch list</div>
                 <div class="form-hint" style="margin:0 0 10px;">Names checked only against ransomware.live, separate from Keyword Watch. Hits go to #rl-watch. Also managed in Discord with <code>/rlwatch add</code>.</div>
                 <div class="form-row" style="margin-bottom:10px;">
@@ -854,6 +881,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 
                 <div class="btn-wrap">
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/rlive/test', 'Key works')">✅ Test key</button>
+                    <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/headstart', 'Scoreboard posted')">🏁 Post head-start scoreboard</button>
                 </div>
                 <div class="form-hint" style="margin-top:12px;">In Discord: <code>/search acme</code> looks through your sites' history and ransomware.live. <code>/group akira</code> shows a group's profile, leak sites and latest victims.</div>
             </div>

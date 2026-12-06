@@ -49,7 +49,8 @@ def rl_interval(cfg):
 def rl_calls_estimate(cfg):
     """API calls per month at the chosen interval (keyword watch + country feed)."""
     per_poll = 0
-    if cfg.get("rlive_keyword_watch", True) or cfg.get("rlive_watch_keywords") or cfg.get("rlive_global_feed"):
+    if (cfg.get("rlive_keyword_watch", True) or cfg.get("rlive_watch_keywords") or cfg.get("rlive_global_feed")
+            or cfg.get("rlive_race_feed") or cfg.get("morning_brief_enabled")):
         per_poll += 1
     if cfg.get("rlive_country_feed"):
         per_poll += len(_countries(cfg))
@@ -206,7 +207,9 @@ def rl_watch_keywords(cfg=None, force=False):
     main_on = cfg.get("rlive_keyword_watch", True) and cfg.get("keyword_alerts_enabled")
     watch = [k for k in cfg.get("rlive_watch_keywords", []) if (k or "").strip()]
     global_on = bool(cfg.get("rlive_global_feed"))
-    if not rl_enabled(cfg) or not _dc_enabled(cfg) or not (main_on or watch or global_on):
+    # 2.6: the claims log (head start + morning brief) rides on the same request
+    log_on = bool(cfg.get("rlive_race_feed") or cfg.get("morning_brief_enabled"))
+    if not rl_enabled(cfg) or not _dc_enabled(cfg) or not (main_on or watch or global_on or log_on):
         return 0
     st = _rl_load()
     if not force and time.time() - float(st.get("last_poll", 0)) < rl_interval(cfg) - 5:
@@ -234,6 +237,8 @@ def rl_watch_keywords(cfg=None, force=False):
     _rl_save(st)
     if global_on:
         _safe(rl_global_feed, cfg, _rl_list(data))
+    if log_on:
+        _safe(race_after_poll, cfg, _rl_list(data))
     return fired
 
 
@@ -555,3 +560,4 @@ from webmon.discord_channels import (
 from webmon.records import (
     _favicon, flag,
 )  # noqa: E402
+from webmon.race import race_after_poll  # noqa: E402

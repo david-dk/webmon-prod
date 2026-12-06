@@ -91,6 +91,8 @@ The bot lets you control webmon from Discord (including your phone):
 | `/search acme` | Your sites' history, plus ransomware.live if set up |
 | `/group akira` | A group's profile from ransomware.live |
 | `/rlwatch add` / `remove` / `list` | Names to watch for on ransomware.live (hits in #rl-watch) |
+| `/brief` | Preview today's morning brief (only you see it) |
+| `/headstart` | Head-start scoreboard: webmon vs ransomware.live |
 
 Site names autocomplete from your nicknames.
 
@@ -166,6 +168,58 @@ Messages** (pinning the countdown board), then **Save Changes**.
 4. Optional: tick **Post every new claim to #all-claims** for a catch-all of
    every new claim, all groups and countries.
 
+## Morning brief (2.6)
+
+One post a day in a **☀️┃morning-brief** forum channel. The bot makes it in the
+webmon category the first time the brief is switched on. Each day is its own
+post, titled with the date and the headline numbers
+(`☀️ Mon 7 Dec · 🇦🇺🇳🇿 3 · ⏰ 2 · 📥 5`), so the forum list reads like a log.
+
+Turn it on under **⚙ › Discord › What gets sent › ☀️ Morning brief**. Pick the
+hour, the city (Brisbane is AEST all year; Sydney, Melbourne and Hobart follow
+daylight saving) and the countries for the first section. **☀️ Send brief now**
+posts one straight away (marked 🧪), and `/brief` previews it just for you.
+
+| Section | What's in it |
+|---|---|
+| 🇦🇺🇳🇿 Overnight | Victims in your brief countries since the last brief, from your sites and ransomware.live. 👁️ = webmon had it first |
+| ⏰ Deadlines | Publication deadlines in the next 24 hours, tracked or not, as live countdowns |
+| 📥 Untriaged | New entries from the last 7 days not covered by a ✅ Reviewed click. 👀 lists them (only you see it); ✅ marks them all reviewed |
+| 📈 Movers | Groups that spiked against their 7-day average, went quiet, or are new; your sites that are down or show seizure wording |
+| 🔁 Re-listings | Victims a group has listed before, or that more than one group claims |
+| 🔭 Coverage | How many of ransomware.live's claims come from groups you monitor, the biggest gaps, and yesterday's head start |
+
+- It sends once a day, from the chosen hour until 5 hours after it, so a webmon
+  that was off at 7:00 still sends when it starts.
+- Without the bot it goes to the daily digest channel, without buttons.
+- ✅ Reviewed counts from 2.6 on: clicks before the update weren't recorded,
+  so the first brief may show a backlog. Clear it with ✅ Mark all reviewed.
+- Movers, coverage and re-listings need ransomware.live on. "Quiet" and "new"
+  groups need 14 days of data first.
+
+## Head start (2.6)
+
+Turn it on under **⚙ › ransomware.live feed › 🏁 Head start**. The bot makes
+**🏁┃head-start** in the webmon category, with a pinned scoreboard.
+
+When a group you monitor posts a victim, webmon compares ransomware.live's own
+"discovered" time with when one of your sites first showed it:
+
+- ⚡ **win:** webmon first, and by how long
+- 🐢 **loss:** ransomware.live first
+- 🤝 **tie:** within a minute
+- ❌ **miss:** webmon still hadn't seen it 48 hours later, with the reason when
+  a site was paused or failing
+
+Not raced: victims already on the page when webmon took the site's baseline,
+and ones webmon saw more than 3 days earlier (a re-listing, not the same post).
+Groups are matched by the site's group name or nickname ("INC Ransom" =
+`incransom`), so name your sites after the group.
+
+Untick **Post losses and misses too** to post wins only; the scoreboard still
+counts everything. It uses the request webmon already makes to ransomware.live,
+so there are no extra API calls.
+
 ## What each alert looks like
 
 - **Change alert** (green, or amber for removals only): nickname, `+N new · -N removed`, a diff block, the URL, when the previous change was, and a screenshot preview. The full-page PNG is attached when it fits. Each new victim gets its own card (up to 9). Cards that contain a watched keyword are red. Long diffs come with a `changes.txt` attachment.
@@ -180,3 +234,4 @@ Messages** (pinning the countdown board), then **Save Changes**.
 
 - Config: `~/webmon_gui_config.json` (Discord settings are the keys starting with `discord_`)
 - Discord bookkeeping: `~/webmon_gui_state_discord.json` by default, or `WEBMON_DISCORD_STATE` in `.env` (thread IDs, status-board message ID, last digest date). Safe to delete; it is rebuilt.
+- 2.6: the same file holds the ✅ Reviewed times (`reviewed`) and the last brief date. The ransomware.live file (`~/webmon_gui_state_rlive.json`) holds the 35-day claims log and the head-start results.
