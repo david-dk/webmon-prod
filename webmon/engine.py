@@ -15,7 +15,13 @@ from datetime import datetime
 from urllib.parse import unquote, urlparse
 
 import requests
+import urllib3
 from bs4 import BeautifulSoup
+
+# 2.6.2: onion sites may use self-signed HTTPS certs. The .onion address already
+# authenticates the server, so cert checks are skipped for onion URLs only, and
+# the warning that would print on every such request is silenced.
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 monitor_thread = None
 monitor_running = False
@@ -79,7 +85,7 @@ def render_page(url, cfg, screenshot_path=None):
     if is_onion(url):
         try:
             requests.get(url, proxies={"http": cfg["tor_proxy"], "https": cfg["tor_proxy"]},
-                         timeout=120, headers={"User-Agent": "Mozilla/5.0"})
+                         timeout=120, headers={"User-Agent": "Mozilla/5.0"}, verify=False)
         except Exception:
             pass
     with sync_playwright() as p:
@@ -90,6 +96,7 @@ def render_page(url, cfg, screenshot_path=None):
             page = browser.new_page(
                 viewport={"width": 1280, "height": 900},
                 user_agent="Mozilla/5.0 (Windows NT 10.0; rv:115.0) Gecko/20100101 Firefox/115.0",
+                ignore_https_errors=is_onion(url),
             )
             wait_until = cfg.get("render_wait_until", "domcontentloaded")
             page.goto(url, timeout=int(cfg.get("goto_timeout_ms", 120000)), wait_until=wait_until)
@@ -324,7 +331,8 @@ def fetch_url(url, cfg):
     if is_onion(url):
         proxies = {"http": cfg["tor_proxy"], "https": cfg["tor_proxy"]}
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; rv:109.0) Gecko/20100101 Firefox/115.0"}
-    resp = requests.get(url, headers=headers, proxies=proxies, timeout=120)
+    resp = requests.get(url, headers=headers, proxies=proxies, timeout=120,
+                        verify=not is_onion(url))
     resp.raise_for_status()
     return resp.text
 
@@ -384,7 +392,8 @@ def fetch_api(url, cfg):
         "Accept": "application/json",
     }
     resp = requests.get(url, headers=headers, proxies=proxies,
-                        timeout=int(cfg.get("goto_timeout_ms", 120000)) / 1000)
+                        timeout=int(cfg.get("goto_timeout_ms", 120000)) / 1000,
+                        verify=not is_onion(url))
     resp.raise_for_status()
     return resp.text
 

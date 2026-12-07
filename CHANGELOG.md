@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.6.2 (2026-12-08)
+
+- Onion sites served over HTTPS with a self-signed certificate (e.g. The
+  Cabal) no longer fail with CERTIFICATE_VERIFY_FAILED. Certificate checks are
+  skipped for .onion URLs only; clearnet sites are still verified.
+
 ## v2.6.1 (2026-12-06)
 
 - Removed the brief's untriaged section (and its 👀 / ✅ Mark all buttons)
