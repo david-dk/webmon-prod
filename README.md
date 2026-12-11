@@ -1,6 +1,6 @@
 # DKrypt webmon
 
-**v1.3**
+**v2.6.2** · see [CHANGELOG.md](CHANGELOG.md) for what changed in each version
 
 A self-hosted change monitor for dark web and clearnet pages. It checks each
 page over Tor, works out what actually changed since the last check, and sends
@@ -38,10 +38,15 @@ Options:
 cd ~/webmon && ./update.sh
 ```
 
-Pulls `main`, checks the code compiles and loads, installs new packages if
-`requirements.txt` changed, restarts the service and prints old → new version.
-If the check fails the service is not restarted, so the running version stays up.
-To switch to (or roll back to) a tagged release: `./update.sh v1.2`.
+Pulls the latest commit of the branch you're on, checks every module compiles
+and the app loads, installs new packages if `requirements.txt` changed,
+restarts the service and prints old → new version. If the check fails the
+service is not restarted, so the running version stays up. To switch to (or
+roll back to) a tag or branch: `./update.sh v1.2`.
+
+The dashboard also shows an UPDATE button next to the version when GitHub has
+newer commits (⟳ checks straight away). It runs `update.sh` for you and needs
+passwordless sudo for `systemctl restart webmon`.
 
 Your sites, keywords, history and screenshots live outside the code folder,
 and `.env` isn't tracked by git, so updates never touch them.
@@ -107,7 +112,7 @@ view counters), and hashes the result. If the hash moved, the page is split
 into text blocks and compared against the last snapshot. Only genuinely added
 or removed blocks trigger an alert.
 
-Three guards prevent false alarms:
+Several guards prevent false alarms:
 
 - **Empty diff.** The hash moved but no meaningful block changed. Baseline is
   updated silently.
@@ -121,6 +126,15 @@ Three guards prevent false alarms:
 - **Format change.** When the way a site is read changes (API mode switched
   on, a layout profile recognised, new selectors), a fresh baseline is stored
   quietly instead of alerting on every line.
+- **Pushed to page 2.** When new entries appear and the same number (or
+  fewer) of the last entries on the page disappear, they're treated as moved
+  to the next page, not removed. Switch: ⚙ › General.
+- **Live countdowns.** Countdown text like "Time remaining: 0d 17h" doesn't
+  count as a change; a new deadline date on the same line still does.
+
+Onion sites served over HTTPS with a self-signed certificate are accepted
+(the onion address already proves who the server is). Clearnet certificates
+are still checked.
 
 ## Layout profiles
 
@@ -204,46 +218,47 @@ rather than Tor. The payload carries `event` (`keyword`, `priority`,
 `matches`, `added`, `removed` and `time`, so an automation can announce what
 happened.
 
-**Discord (1.6).** Optional, configured under ⚙ › Discord. Setup steps are in
-[DISCORD_SETUP.md](DISCORD_SETUP.md). Only the main webhook is required; the
-others fall back to it.
+**Discord.** Optional, configured under ⚙ › Discord. Setup steps are in
+[DISCORD_SETUP.md](DISCORD_SETUP.md). Only the leak alerts webhook is
+required; the others fall back to it. With the bot invited, **✨ Set up
+Discord for me** creates the channels and webhooks and fills in every box
+(🔔┃leak-alerts, 🚨┃keyword-hits, ⚙️┃system, 📊┃status-board,
+🗞️┃daily-digest, ⏰┃deadlines). Safe to click again.
 
-- Change alerts: diff, screenshot preview (full page attached when it fits),
-  one card per new entry, `changes.txt` when the diff is long. Forum mode
-  gives each site its own thread.
-- Keyword and priority escalations go to a loud webhook with a role ping,
-  alongside the priority chat and Home Assistant.
-- Seizure detection: law-enforcement banner wording triggers a loud alert on
-  Discord, Telegram and Home Assistant. Checked before the load guards, since
-  a seizure page is tiny and would otherwise be skipped as a failed load.
-- Site down after N failed checks in a row and back again, Tor down/back,
-  monitoring started/stopped.
-- A live status board (one message, edited after every check) and an
-  optional daily digest.
-- Optional bot: `/status /check /pause /resume /priority /screenshot /changes
-  /digest /monitor /keyword /track /untrack /deadlines /search /group`. While
-  it's online, alerts carry ⏰ Track deadline and ⏸ Pause site buttons.
+- **Smart victim cards.** Each victim's lines are grouped into one card with
+  website, size, country, sector, logo and a live deadline countdown, plus a
+  screenshot cropped to that victim. Labelled 🆕 new, 📂 data published,
+  ⏰ deadline moved, ✏️ updated or 🗑️ removed. The old layout is a switch away.
+- **Escalations.** Keyword and priority alerts go to a loud channel with a
+  role ping, alongside the priority chat and Home Assistant.
+- **Seizure detection.** Law-enforcement banner wording triggers a loud alert
+  on Discord, Telegram and Home Assistant.
+- **Health.** Site down / back (with the last 20 checks), Tor down / back,
+  monitoring started / stopped, a live status board and a daily digest.
+- **Channel per group.** Each monitored group gets its own channel in a
+  "Leak sites" category, with 🟢 / ⏸ / 🔴 in the name for monitored, paused
+  or down. Removed groups move to Archive.
+- **Deadlines.** Click ⏰ next to a new entry (dashboard or alert) for
+  reminders at 24h, 1h and when it passes, plus a pinned countdown board in
+  #deadlines. Only entries you pick are tracked.
+- **☀️ Morning brief** (off by default). One post a day (07:00 Brisbane by
+  default): AU/NZ victims overnight, deadlines in the next 24h, movers,
+  re-listings, cross-group claims and coverage against ransomware.live.
+- **🏁 Head start** (off by default). For each new victim from a group you
+  monitor, whether webmon or ransomware.live saw it first and by how long,
+  with a pinned 7 and 30-day scoreboard.
+- **Bot commands:** `/status /check /pause /resume /priority /screenshot
+  /changes /digest /brief /headstart /monitor /keyword /track /untrack
+  /deadlines /search /group /rlwatch`. While the bot is online, alerts carry
+  ⏰ Track deadline and ⏸ Pause site buttons.
 
-**Smart victim cards (2.0).** Alerts group each victim's lines into one card
-with website, size, country, sector, deadline and a screenshot cropped to that
-victim, labelled new / data published / deadline moved / updated / removed.
-
-**Deadlines (1.7).** Click ⏰ next to a new entry (on the site page or a
-Discord alert) to get reminders at 24h, 1h and when its publication deadline
-passes. Only entries you pick are tracked.
-
-**Channel per group (1.8).** With the bot, each monitored group gets its own
-channel (in a "Leak sites" category) that receives a copy of its alerts,
-alongside the main or forum channel.
-
-**ransomware.live (1.7).** With a free PRO API key (⚙ › ransomware.live feed),
-`/search` and `/group` cover every group ransomware.live tracks, new-entry
-cards show other groups' claims on the same victim, and the keyword list is
-checked against new claims on every check (every 1 to 30 minutes). 1.8 adds
-country channels (e.g. #australia) and a separate watch list (`/rlwatch`,
-hits in #rl-watch). It's a Discord-only feed:
-nothing is stored in webmon's sites or history, and its alerts go to Discord
-only.
+**ransomware.live.** With a free PRO API key (⚙ › ransomware.live feed):
+`/search` and `/group` cover every group it tracks, new-entry cards show other
+groups claiming the same victim, and your keywords are checked against new
+claims every 1 to 30 minutes. Extras: country channels (e.g. 🇦🇺┃australia),
+a separate watch list (`/rlwatch`, hits in 👀┃rl-watch) and an all-claims
+feed (🌐┃all-claims). It's Discord-only: nothing goes into webmon's sites or
+history, Telegram or Home Assistant.
 
 ## Troubleshooting
 
