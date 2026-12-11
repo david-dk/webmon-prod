@@ -365,14 +365,16 @@ def post_brief(cfg, brief):
     if ch:
         if comps and ch.get("channel_id"):
             t, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch['channel_id']}/threads",
-                                 {"name": brief["thread_name"], "message": {**payload, "components": comps}},
+                                 {"name": brief["thread_name"],
+                                  "message": {**{k: v for k, v in phone_ready(cfg, "digest", payload).items()
+                                                 if k != "username"}, "components": comps}},
                                  headers=_bot_headers(cfg))
             if t is not None:
                 return True, "posted to #morning-brief"
             add_log("WARN", f"Bot couldn't post the brief ({err}); sending by webhook without buttons")
         if ch.get("webhook_url"):
-            body = {**payload, "thread_name": brief["thread_name"],
-                    "username": (cfg.get("discord_username") or "DKrypt webmon")[:80]}
+            body = {"username": (cfg.get("discord_username") or "DKrypt webmon")[:80],
+                    **phone_ready(cfg, "digest", payload), "thread_name": brief["thread_name"]}
             msg, err = _dc_request("POST", ch["webhook_url"], body, None, {"wait": "true"})
             if msg is None and err and "10015" in err and _repair_webhook(cfg, ch):
                 msg, err = _dc_request("POST", ch["webhook_url"], body, None, {"wait": "true"})
@@ -440,7 +442,7 @@ from webmon.core import (  # noqa: E402
 )
 from webmon.discord_out import (  # noqa: E402
     _bot_can_post, _btn, _components, _dc_enabled, _dc_load_rt, _dc_lock, _dc_request, _dc_save_rt,
-    _embed_len, _epoch, _footer, _md, _rel, _trim, _utc_iso, dc_send, DC_EMBED_BUDGET,
+    _embed_len, _epoch, _footer, _md, _rel, _trim, _utc_iso, dc_send, DC_EMBED_BUDGET, phone_ready,
 )
 from webmon.deadlines import clean_label, DISCORD_API, entry_key, list_deadlines, parse_deadline  # noqa: E402
 from webmon.rlive import _DOMAIN_RE, _v, rl_enabled, rl_search  # noqa: E402

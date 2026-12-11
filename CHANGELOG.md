@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.6.3 (2026-12-11)
+
+Cleaner Discord notifications on phones (details in DISCORD_SETUP.md):
+
+- The first line of every alert is plain text (no `**`, backticks or
+  backslash escapes) with the role ping at the end, so the lock screen shows
+  what happened first.
+- Sender names say what each post is: Leak alert, Keyword hit, Possible
+  seizure, Deadline, webmon ops, webmon digest.
+- Ops (site down/back, Tor, monitor start/stop), the status board, the digest
+  and morning brief, group-channel copies of alerts and the ransomware.live
+  feeds now post with Discord's @silent flag: still in the channel, no buzz.
+- Alerts that were embed-only and still notify now carry a text line.
+- New settings `discord_clean_push`, `discord_typed_names` and
+  `discord_silent_kinds`. New tests/feature_test_push.py (13 checks).
+
 ## v2.6.2 (2026-12-08)
 
 - Onion sites served over HTTPS with a self-signed certificate (e.g. The

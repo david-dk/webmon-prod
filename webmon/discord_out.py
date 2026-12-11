@@ -107,6 +107,73 @@ def _footer():
     return {"text": f"DKrypt webmon v{read_version()}"}
 
 
+# ── Phone notifications (2.6.3) ──────────────
+# A phone's notification shows the message's text as typed: Discord markdown
+# (**, `, backslash escapes) appears raw, a role ping at the start pushes the
+# point off screen, and embed-only posts have no text at all. Every post goes
+# through phone_ready(): plain first line, ping at the end, a sender name that
+# says what happened, and Discord's @silent flag for posts that shouldn't buzz.
+
+DC_SILENT = 4096                                  # SUPPRESS_NOTIFICATIONS: posts, but no push
+DC_SILENT_KINDS_DEFAULT = ["ops", "status", "digest", "group", "feed"]
+DC_LOUD_KINDS = ("site", "keyword", "deadline")   # these get a text line if they have none
+DC_PUSH_NAMES = {
+    "site": "Leak alert", "keyword": "Keyword hit", "seizure": "Possible seizure",
+    "deadline": "Deadline", "ops": "webmon ops", "status": "webmon status",
+    "digest": "webmon digest", "feed": "ransomware.live",
+}
+_PUSH_MENTION_RE = re.compile(r"<@[&!]?\d+>|@everyone|@here")
+_PUSH_TS_RE = re.compile(r"\s*<t:\d+(?::[tTdDfFR])?>")
+_PUSH_UNESC_RE = re.compile(r"\\([\\*_`~|>#\[\]])")
+
+
+def push_text(s):
+    """The message's first line as a phone shows it: no markdown, pings last."""
+    s = str(s or "")
+    mentions = list(dict.fromkeys(_PUSH_MENTION_RE.findall(s)))
+    s = _PUSH_TS_RE.sub("", _PUSH_MENTION_RE.sub(" ", s))
+    for mark in ("**", "__", "~~", "||", "`"):
+        s = s.replace(mark, "")
+    s = _PUSH_UNESC_RE.sub(r"\1", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return f"{s} {' '.join(mentions)}".strip() if mentions else s
+
+
+def _clean_push(cfg):
+    return cfg.get("discord_clean_push", True)
+
+
+def _silent_kinds(cfg):
+    kinds = cfg.get("discord_silent_kinds")
+    return DC_SILENT_KINDS_DEFAULT if kinds is None else kinds
+
+
+def push_name(cfg, kind):
+    """Sender name for a kind of post (the notification's title), or None to keep the default."""
+    if _clean_push(cfg) and cfg.get("discord_typed_names", True):
+        return DC_PUSH_NAMES.get(kind)
+    return None
+
+
+def phone_ready(cfg, kind, payload):
+    """Copy of payload tidied for phone notifications (see the note above)."""
+    p = dict(payload)
+    if not _clean_push(cfg):
+        return p
+    if p.get("content"):
+        p["content"] = _trim(push_text(p["content"]), 2000)
+    elif kind in DC_LOUD_KINDS and p.get("embeds"):
+        title = push_text((p["embeds"][0] or {}).get("title"))
+        if title:
+            p["content"] = _trim(title, 200)
+    if kind in _silent_kinds(cfg):
+        p["flags"] = int(p.get("flags") or 0) | DC_SILENT
+    name = push_name(cfg, kind)
+    if name and "username" not in p:
+        p["username"] = name
+    return p
+
+
 def _site_thread(cfg, url):
     nick = (cfg.get("nicknames", {}) or {}).get(url)
     if not nick:
@@ -199,7 +266,7 @@ def dc_send(cfg, kind, payload, files=None, thread_key=None, thread_name=None, c
     hook = _dc_hook(cfg, kind)
     if not hook:
         return None, "Discord webhook not configured"
-    payload = dict(payload)
+    payload = phone_ready(cfg, kind, payload)
     if components and _bot_can_post(cfg):
         with _dc_lock:
             msg, err = _bot_send(cfg, hook, payload, files, thread_key, thread_name,
@@ -584,6 +651,8 @@ def notify_seizure(cfg, url, phrases, new_blocks):
             embed["image"] = {"url": ref}
         payload = {"content": f"{mention} 🚔 Possible seizure of **{_md(_trim(name, 80))}**".strip(),
                    "embeds": [embed], "allowed_mentions": allowed}
+        if push_name(cfg, "seizure"):
+            payload["username"] = push_name(cfg, "seizure")
         msg, err = dc_send(cfg, "keyword", payload, files, *_site_thread(cfg, url))
         add_log("INFO" if msg is not None else "ERROR",
                 f"Seizure alert to Discord: {'sent' if msg is not None else err}")
@@ -917,6 +986,8 @@ def dc_test(cfg, target):
     if target == "keyword":
         content, allowed = _dc_mention(cfg)
         content = (content + " ping test").strip() if content else ""
+    if _clean_push(cfg) and kind in _silent_kinds(cfg):
+        note += " (sent silently: this channel posts without a phone notification)"
     embed = {"title": f"✅ Discord test: {target}", "description": what + note,
              "color": DC_GREEN, "timestamp": _utc_iso(), "footer": _footer()}
     payload = {"embeds": [embed], "allowed_mentions": allowed}

@@ -251,7 +251,7 @@ def send_deadline_reminder(cfg, d, stage):
             _btn("🔍", "Check site now", f"c:{url_to_filename(d.get('url', ''))[:12]}")])
         ch = _deadline_channel(cfg)
         if ch:
-            m = _dc_post_to(cfg, ch, payload, comps)
+            m = _dc_post_to(cfg, ch, payload, comps, kind="deadline")
             msg, err = (m, None) if m is not None else (None, "post to #deadlines failed")
         else:
             msg, err = dc_send(cfg, "deadline", payload, None, "deadlines", "⏰ Deadlines", components=comps)

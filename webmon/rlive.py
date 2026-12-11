@@ -359,7 +359,8 @@ def rl_notify_keyword(cfg, kw, v, src="main"):
             # 1.8: the ransomware.live watch list has its own channel (#rl-watch)
             ch = rl_watch_channel(cfg)
             payload["embeds"][0]["title"] = _trim(f"👀 ransomware.live watch: {kw}", 256)
-            msg = _dc_post_to(cfg, ch, {k: v2 for k, v2 in payload.items() if k != "allowed_mentions"}) if ch else None
+            msg = (_dc_post_to(cfg, ch, {k: v2 for k, v2 in payload.items() if k != "allowed_mentions"}, kind="keyword")
+                   if ch else None)
             err = None if msg is not None else "no watch channel"
         else:
             msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
@@ -459,16 +460,21 @@ def rl_country_feed(cfg=None, force=False):
     return posted
 
 
-def _dc_post_to(cfg, ch, payload, components=None):
+def _dc_post_to(cfg, ch, payload, components=None, kind="feed"):
+    """Post to a bot-made channel. kind decides how it shows on phones (2.6.3):
+    "feed" posts are silent; "keyword" and "deadline" notify."""
+    payload = phone_ready(cfg, kind, payload)
     if components and ch.get("channel_id") and _bot_can_post(cfg):
         msg, err = _dc_request("POST", f"{DISCORD_API}/channels/{ch['channel_id']}/messages",
-                               {"allowed_mentions": {"parse": []}, **payload, "components": components},
+                               {"allowed_mentions": {"parse": []},
+                                **{k: v for k, v in payload.items() if k not in ("username", "avatar_url")},
+                                "components": components},
                                None, None, _bot_headers(cfg))
         if msg is not None:
             return msg
     if ch.get("webhook_url"):
-        body = {"allowed_mentions": {"parse": []}, **payload,
-                "username": (cfg.get("discord_username") or "DKrypt webmon")[:80]}
+        body = {"allowed_mentions": {"parse": []},
+                "username": (cfg.get("discord_username") or "DKrypt webmon")[:80], **payload}
         msg, err = _dc_request("POST", ch["webhook_url"], body, None, {"wait": "true"})
         if msg is None and err and "10015" in err and _repair_webhook(cfg, ch):
             msg, err = _dc_request("POST", ch["webhook_url"], body, None, {"wait": "true"})
@@ -548,7 +554,7 @@ from webmon.core import (
 from webmon.discord_out import (
     _bot_can_post, _btn, _components, _dc_enabled, _dc_hook, _dc_load_rt, _dc_mention,
     _dc_request, _dc_save_rt, _footer, _md, _rel, _trim, _utc_iso, dc_send,
-    dc_valid_hook,
+    dc_valid_hook, phone_ready,
 )  # noqa: E402
 from webmon.deadlines import (
     _dl_load, _dl_lock, _dl_save, DISCORD_API, register_entries,

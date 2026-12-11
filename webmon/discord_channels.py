@@ -251,6 +251,10 @@ def dc_send_group_copy(cfg, url, payload, files=None, components=None):
         return None, "no group channel"
     body = {k: v for k, v in payload.items() if k != "thread_name"}
     body.setdefault("allowed_mentions", {"parse": []})
+    # 2.6.3: the main channel already notified for this alert, so the copy is silent
+    body = phone_ready(cfg, "group", body)
+    if push_name(cfg, "site"):
+        body.setdefault("username", push_name(cfg, "site"))
     if components and _bot_can_post(cfg):
         msg, err = _dc_request("POST", f"{DISCORD_API}/channels/{ent['channel_id']}/messages",
                                {**{k: v for k, v in body.items() if k not in ("username", "avatar_url")},
@@ -487,7 +491,7 @@ from webmon.core import (
 )  # noqa: E402
 from webmon.discord_out import (
     _bot_can_post, _dc_enabled, _dc_hook, _dc_load_rt, _dc_request, _dc_save_rt,
-    _site_thread, _trim, dc_update_status_board, dc_valid_hook,
+    _site_thread, _trim, dc_update_status_board, dc_valid_hook, phone_ready, push_name,
 )  # noqa: E402
 from webmon.deadlines import (
     DISCORD_API, update_deadline_board,

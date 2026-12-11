@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.6.2"
+APP_VERSION = "2.6.3"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -110,6 +110,9 @@ DEFAULT_CONFIG = {
     "discord_digest_webhook_url": "",     # 2.3: optional: daily digest channel
     "discord_username": "DKrypt webmon",
     "discord_avatar_url": "",
+    "discord_clean_push": True,           # 2.6.3: plain first line, ping last, @silent for quiet kinds
+    "discord_typed_names": True,          # 2.6.3: sender name says what happened (Keyword hit, Leak alert...)
+    "discord_silent_kinds": ["ops", "status", "digest", "group", "feed"],  # 2.6.3: post without a push
     "discord_screenshots": True,          # cropped preview in the alert embed
     "discord_attach_full_screenshot": True,
     "discord_victim_cards": True,         # one card per new entry

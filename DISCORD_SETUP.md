@@ -216,6 +216,34 @@ Untick **Post losses and misses too** to post wins only; the scoreboard still
 counts everything. It uses the request webmon already makes to ransomware.live,
 so there are no extra API calls.
 
+## Phone notifications (2.6.3)
+
+Android and iOS show a message's text as typed, so alerts are written for the
+lock screen:
+
+- The first line is plain text: no `**`, backticks or backslashes. The role
+  ping comes last, so the start of the line says what happened.
+- The sender name says what it is: **Leak alert**, **Keyword hit**,
+  **Possible seizure**, **Deadline**. Alerts the bot posts (the ones with
+  buttons) still show the bot's name, but the line under it is the same.
+- These post **silently** (Discord's @silent: in the channel, no phone
+  notification): site down/back, Tor, monitor start/stop (`ops`), the status
+  board (`status`), the daily digest and morning brief (`digest`), the copy of
+  an alert in a group channel (`group`, since the main channel already
+  notified), and the ransomware.live feeds and head-start posts (`feed`).
+
+To change it, edit `~/webmon_gui_dev_config.json`:
+
+| Key | Default | Does |
+|---|---|---|
+| `discord_clean_push` | `true` | `false` turns all of the above off |
+| `discord_typed_names` | `true` | `false` keeps `discord_username` on every post |
+| `discord_silent_kinds` | `["ops", "status", "digest", "group", "feed"]` | Remove a kind to get pushes for it again; `[]` = nothing silent |
+
+On the phone, per channel (long-press the channel › Notifications): `#keyword-hits`
+on **All messages**, leak alerts on **All messages** or **Only @mentions**, and
+the rest can stay as they are, since they no longer push.
+
 ## What each alert looks like
 
 - **Change alert** (green, or amber for removals only): nickname, `+N new · -N removed`, a diff block, the URL, when the previous change was, and a screenshot preview. The full-page PNG is attached when it fits. Each new victim gets its own card (up to 9). Cards that contain a watched keyword are red. Long diffs come with a `changes.txt` attachment.
