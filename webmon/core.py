@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.6.3"
+APP_VERSION = "2.6.4"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent

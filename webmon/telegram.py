@@ -105,10 +105,43 @@ def send_telegram_photo(cfg, caption, url):
     return False, detail
 
 
-def format_diff_for_telegram(name, url, diff):
+def _tg_items(diff, items):
+    """2.6.4: the change told victim by victim, so a line that vanished from
+    under a company (a deadline, a size) is shown with the company's name
+    instead of on its own. Returns (lines, blocks it covered)."""
+    out, covered = [], set()
+    for it in sorted(items, key=lambda x: ITEM_ORDER.index(x["type"]) if x.get("type") in ITEM_ORDER else 99):
+        emoji, label, _ = ITEM_STYLE.get(it.get("type"), ("🔔", "Changed", None))
+        out.append(f"{emoji} <b>{_tg_escape(label)}: {_tg_escape(it.get('name') or '?')}</b>")
+        rest = [x for x in (it.get("lines") or []) if x != it.get("name")]
+        covered.update(it.get("lines") or [])
+        if it.get("type") == "updated":
+            detail = ([f"+ {x}" for x in it.get("plus") or []] + [f"- {x}" for x in it.get("minus") or []])
+            covered.update(it.get("plus") or [])
+            covered.update(it.get("minus") or [])
+        else:
+            detail = rest
+        for x in detail[:8]:
+            out.append("    " + _tg_escape(x))
+        out.append("")
+    # Anything the victim view didn't place (page text that isn't an entry)
+    other = ([f"+ {b}" for b in diff.get("added") or [] if b not in covered]
+             + [f"- {b}" for b in diff.get("removed") or [] if b not in covered])
+    if other:
+        out.append("<b>Other changes:</b>")
+        out += [_tg_escape(x) for x in other]
+    return out
+
+
+def format_diff_for_telegram(name, url, diff, items=None):
     """Build a readable, escaped, length-capped change message."""
     lines = [f"🔔 <b>Change detected: {_tg_escape(name)}</b>", f"URL: {_tg_escape(url)}",
              f"Time: {datetime.now().isoformat(timespec='seconds')}", ""]
+    if items:
+        lines += _tg_items(diff, items)
+        if diff.get("truncated"):
+            lines += ["", "(change list truncated)"]
+        return "\n".join(lines).rstrip()[:3900]
     if diff["added"]:
         lines.append("<b>New content:</b>")
         for b in diff["added"]:
@@ -227,14 +260,15 @@ def notify_ha_webhook(cfg, url, hits, test=False, reason="keyword_match", diff=N
         return False, str(e)
 
 
-def notify_change(cfg, url, diff):
-    """Send screenshot + named change text to Telegram."""
+def notify_change(cfg, url, diff, items=None):
+    """Send screenshot + named change text to Telegram. items (2.6.4): the
+    victim-by-victim view from describe_change, so lines come with names."""
     name = nickname_for(cfg, url)
     caption = f"🔔 <b>Change detected: {_tg_escape(name)}</b>\nURL: {_tg_escape(url)}"
     ok, detail = send_telegram_photo(cfg, caption, url)
     # Send the change details as a follow-up text message (handles long diffs)
     if diff["added"] or diff["removed"]:
-        send_telegram(cfg, format_diff_for_telegram(name, url, diff))
+        send_telegram(cfg, format_diff_for_telegram(name, url, diff, items))
     return ok, detail
 
 
@@ -245,3 +279,4 @@ def notify_change(cfg, url, diff):
 from webmon.core import (
     nickname_for, SNAPSHOT_DIR, url_to_filename,
 )  # noqa: E402
+from webmon.records import ITEM_ORDER, ITEM_STYLE  # noqa: E402

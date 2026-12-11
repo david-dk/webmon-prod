@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.6.4 (2026-12-12)
+
+Removal alerts:
+
+- Telegram now names the company. When a line vanished from under an entry
+  (a 2027 deadline, a size), the message showed only that line. It now
+  groups every change under its company: "✏️ Updated: Beta Health Group" with
+  "- Deadline: 2027-01-10 12:00 UTC" under it, "🗑️ Removed: Zeta Retail" with
+  its details. Page text that isn't an entry is listed under "Other changes".
+- "Alert on removals" (Discord) off held back every change with nothing
+  added, including a line gone from under a company that is still listed.
+  It now holds back only entries that disappeared outright; updates are
+  always sent. When it does hold one back, the log says so.
+- New tests/feature_test_removals.py (8 checks).
+
 ## v2.6.3 (2026-12-11)
 
 Cleaner Discord notifications on phones (details in DISCORD_SETUP.md):

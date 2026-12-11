@@ -1115,15 +1115,22 @@ def process_url(url, cfg, state, manual=False):
             "checks": prev.get("checks", []),
             "last_items": items,
         }
-        ok, detail = notify_change(cfg, url, diff)
+        ok, detail = notify_change(cfg, url, diff, items)
         if ok:
             add_log("INFO", "Telegram notification + screenshot sent")
         elif cfg.get("telegram_enabled"):
             add_log("ERROR", f"Telegram failed: {detail}")
-        if _dc_enabled(cfg) and (diff["added"] or cfg.get("discord_alert_removals", True)):
+        # 2.6.4: "Alert on removals" off holds back only changes where entries
+        # simply disappeared. A line gone from under a company that is still
+        # listed (a deadline, a size) is an update, and is always sent.
+        only_removals = not diff["added"] and all(it.get("type") == "removed" for it in items)
+        if _dc_enabled(cfg) and (not only_removals or cfg.get("discord_alert_removals", True)):
             dok, ddetail = _safe(dc_notify_change, cfg, url, diff, state[url]) or (False, "error")
             add_log("INFO" if dok else "ERROR",
                     f"Discord alert {'sent' if dok else 'FAILED'}: {ddetail}")
+        elif _dc_enabled(cfg):
+            add_log("INFO", f"Discord: not sent, entries only removed and \"Alert on removals\" is off "
+                            f"(Telegram still gets it)")
         return "changed"
 
     # No change
