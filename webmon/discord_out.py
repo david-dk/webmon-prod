@@ -115,7 +115,7 @@ def _footer():
 # says what happened, and Discord's @silent flag for posts that shouldn't buzz.
 
 DC_SILENT = 4096                                  # SUPPRESS_NOTIFICATIONS: posts, but no push
-DC_SILENT_KINDS_DEFAULT = ["ops", "status", "digest", "group", "feed"]
+DC_SILENT_KINDS_DEFAULT = ["ops", "status", "digest", "feed"]   # 2.6.5: group copies notify again
 DC_LOUD_KINDS = ("site", "keyword", "deadline")   # these get a text line if they have none
 DC_PUSH_NAMES = {
     "site": "Leak alert", "keyword": "Keyword hit", "seizure": "Possible seizure",

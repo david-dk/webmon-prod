@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.6.5 (2026-12-13)
+
+- Fix: alerts in actor channels (e.g. #2027-dataleaks) posted silently (the
+  bell with a "z") since 2.6.3, so phones got nothing. 2.6.3 treated them as
+  copies of #leak-alerts; they are where alerts are read. They notify again.
+  A saved config still holding 2.6.3's default silent list is updated on load.
+  To silence them again, add "group" to discord_silent_kinds.
+
 ## v2.6.4 (2026-12-12)
 
 Removal alerts:

@@ -228,9 +228,7 @@ lock screen:
   buttons) still show the bot's name, but the line under it is the same.
 - These post **silently** (Discord's @silent: in the channel, no phone
   notification): site down/back, Tor, monitor start/stop (`ops`), the status
-  board (`status`), the daily digest and morning brief (`digest`), the copy of
-  an alert in a group channel (`group`, since the main channel already
-  notified), and the ransomware.live feeds and head-start posts (`feed`).
+  board (`status`), the daily digest and morning brief (`digest`), and the ransomware.live feeds and head-start posts (`feed`).
 
 To change it, edit `~/webmon_gui_dev_config.json`:
 
@@ -238,7 +236,7 @@ To change it, edit `~/webmon_gui_dev_config.json`:
 |---|---|---|
 | `discord_clean_push` | `true` | `false` turns all of the above off |
 | `discord_typed_names` | `true` | `false` keeps `discord_username` on every post |
-| `discord_silent_kinds` | `["ops", "status", "digest", "group", "feed"]` | Remove a kind to get pushes for it again; `[]` = nothing silent |
+| `discord_silent_kinds` | `["ops", "status", "digest", "feed"]` | Remove a kind to get pushes for it again; add `"group"` to silence the copies in actor channels if you watch #leak-alerts instead; `[]` = nothing silent |
 
 On the phone, per channel (long-press the channel › Notifications): `#keyword-hits`
 on **All messages**, leak alerts on **All messages** or **Only @mentions**, and

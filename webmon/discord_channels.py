@@ -251,7 +251,8 @@ def dc_send_group_copy(cfg, url, payload, files=None, components=None):
         return None, "no group channel"
     body = {k: v for k, v in payload.items() if k != "thread_name"}
     body.setdefault("allowed_mentions", {"parse": []})
-    # 2.6.3: the main channel already notified for this alert, so the copy is silent
+    # 2.6.5: the copy notifies like the main alert. Add "group" to
+    # discord_silent_kinds to make it silent when you watch the main channel instead.
     body = phone_ready(cfg, "group", body)
     if push_name(cfg, "site"):
         body.setdefault("username", push_name(cfg, "site"))

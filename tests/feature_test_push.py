@@ -33,6 +33,7 @@ check("escaped characters show plainly", push_text(r"🆕 **Foo\_Bar \*Ltd\***: 
 check("timestamps and code ticks go", push_text("Checked <t:1700000000:R> on `Akira`"), "Checked on Akira")
 
 cfg = {"discord_clean_push": True}
+check("group copy notifies (2.6.5)", phone_ready(cfg, "group", {"content": "a"}).get("flags"), None)
 check("ops is silent", phone_ready(cfg, "ops", {"embeds": [{"title": "x"}]}).get("flags"), DC_SILENT)
 check("site alert notifies", phone_ready(cfg, "site", {"content": "a"}).get("flags"), None)
 check("loud embed-only post gets a text line",
