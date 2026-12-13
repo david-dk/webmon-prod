@@ -302,6 +302,7 @@ def _deadline_loop():
         _safe(check_deadlines)
         _safe(rl_watch_keywords)
         _safe(rl_country_feed)
+        _safe(rl_url_watch)                       # 2.7: new leak-site URLs for linked groups
         _safe(maybe_send_brief)                    # 2.6: once a day at the brief hour
         if time.time() - last_sync > 600:          # 1.8: keep group channels in step
             last_sync = time.time()
@@ -417,7 +418,7 @@ from webmon.discord_out import (
     dc_send, dc_valid_hook,
 )  # noqa: E402
 from webmon.rlive import (
-    _dc_post_to, rl_country_feed, rl_watch_keywords,
+    _dc_post_to, rl_country_feed, rl_url_watch, rl_watch_keywords,
 )  # noqa: E402
 from webmon.discord_channels import (
     _bot_can_manage, _bot_headers, _gc_lock, _guild_id, _make_channel,

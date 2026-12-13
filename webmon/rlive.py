@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 import requests
 
@@ -543,13 +544,190 @@ def rl_watch_channel(cfg):
     return {"webhook_url": hook} if hook else None
 
 
+# ── 2.7: new-URL watch (a group moved its leak site) ──
+# Each site can be linked to a ransomware.live group: automatically when its
+# host is one ransomware.live lists for a group, or by hand (cfg["sites"][url]
+# ["rl_group"]) for sites ransomware.live doesn't list. Linked groups are
+# polled every rlive_urlwatch_hours (hourly while one of their sites is down).
+# A host ransomware.live lists for the group that you don't monitor and that
+# webmon hasn't seen before posts one Discord alert, and is optionally added.
+
+RL_GROUPS_TTL = 6 * 3600
+
+
+def _host(u):
+    u = (u or "").strip()
+    if "://" not in u:
+        u = "http://" + u
+    try:
+        return (urlparse(u).hostname or "").lower().strip(".")
+    except Exception:
+        return ""
+
+
+def _rl_locations(g):
+    """[{url, host, available, type, title}] from a group record (free or PRO shape)."""
+    locs = g.get("locations") or g.get("urls") or g.get("sites") or []
+    out, seen = [], set()
+    for loc in locs if isinstance(locs, list) else []:
+        if isinstance(loc, str):
+            loc = {"fqdn": loc}
+        if not isinstance(loc, dict):
+            continue
+        url = loc.get("slug") or loc.get("url") or loc.get("fqdn") or ""
+        host = _host(loc.get("fqdn") or url)
+        if not host or host in seen:
+            continue
+        seen.add(host)
+        if "://" not in url:
+            url = "http://" + url
+        out.append({"url": url, "host": host, "available": loc.get("available"),
+                    "type": loc.get("type") or "", "title": loc.get("title") or ""})
+    return out
+
+
+def rl_groups_index(cfg, ttl=RL_GROUPS_TTL):
+    """Every group ransomware.live tracks with its URLs, cached for 6 hours.
+    Returns ([{name, urls: [...]}, ...], err)."""
+    data, err = rl_get(cfg, "/groups", ttl=ttl)
+    if data is None:
+        return None, err
+    if isinstance(data, dict):
+        data = data.get("groups") or next((v for v in data.values() if isinstance(v, list)), [])
+    out = []
+    for g in data or []:
+        if isinstance(g, dict) and (g.get("name") or g.get("group")):
+            out.append({"name": str(g.get("name") or g.get("group")).strip(), "urls": _rl_locations(g)})
+    out.sort(key=lambda g: g["name"].lower())
+    return out, None
+
+
+def rl_auto_group(cfg, url, index=None):
+    """The ransomware.live group that lists this site's host, or ""."""
+    if index is None:
+        index, _ = rl_groups_index(cfg)
+    h = _host(url)
+    for g in index or []:
+        if any(x["host"] == h for x in g["urls"]):
+            return g["name"]
+    return ""
+
+
+def rl_site_links(cfg, index=None):
+    """{url: {"group": name, "auto": bool}} for every site (group "" = not linked)."""
+    if index is None and rl_enabled(cfg):
+        index, _ = rl_groups_index(cfg)
+    out = {}
+    for u in cfg.get("urls", []):
+        manual = (((cfg.get("sites") or {}).get(u) or {}).get("rl_group") or "").strip()
+        if manual:
+            out[u] = {"group": manual, "auto": False}
+        else:
+            out[u] = {"group": rl_auto_group(cfg, u, index), "auto": True}
+    return out
+
+
+def rl_url_watch(cfg=None, force=False):
+    """Poll each linked group and alert on URLs you don't monitor yet."""
+    cfg = cfg or load_config()
+    if not (rl_enabled(cfg) and cfg.get("rlive_url_watch")):
+        return 0
+    index, err = rl_groups_index(cfg)
+    if index is None:
+        add_log("WARN", f"ransomware.live URL watch: {err}")
+        return 0
+    links = rl_site_links(cfg, index)
+    groups = {}
+    state = load_state()
+    paused = set(cfg.get("paused_urls", []))
+    for u, ln in links.items():
+        if ln["group"] and u not in paused:
+            down = bool((state.get(u) or {}).get("down_alerted"))
+            groups[ln["group"]] = groups.get(ln["group"], False) or down
+    if not groups:
+        return 0
+    try:
+        every = max(1, min(int(cfg.get("rlive_urlwatch_hours") or 6), 24)) * 3600
+    except Exception:
+        every = 6 * 3600
+    st = _rl_load()
+    uw = st.setdefault("url_watch", {})
+    mine = {_host(u) for u in cfg.get("urls", [])}
+    fired = 0
+    for name, down in groups.items():
+        ent = uw.setdefault(name.lower(), {})
+        gap = 3600 if down else every
+        if not force and time.time() - float(ent.get("last", 0)) < gap - 5:
+            continue
+        g, err = rl_group(cfg, name)
+        ent["last"] = time.time()
+        if g is None:
+            if err != "Group not found":
+                add_log("WARN", f"ransomware.live URL watch ({name}): {err}")
+            continue
+        locs = _rl_locations(g)
+        known = set(ent.get("known", []))
+        first_run = "known" not in ent
+        fresh = [x for x in locs if x["host"] not in known and x["host"] not in mine]
+        known |= {x["host"] for x in locs} | {h for h in mine}
+        ent["known"] = sorted(known)[-200:]
+        if first_run:
+            # No backlog of old mirrors, except a live URL while your site is down
+            fresh = [x for x in fresh if down and x.get("available")]
+        if not fresh:
+            continue
+        for x in fresh:
+            fired += 1
+            added = False
+            if cfg.get("rlive_urlwatch_autoadd"):
+                added = _safe(_rl_autoadd, name, x["url"])
+            _safe(rl_notify_new_url, cfg, name, x, down, added)
+    _rl_save(st)
+    return fired
+
+
+def _rl_autoadd(group, url):
+    cfg = load_config()
+    if url in cfg["urls"] or _host(url) in {_host(u) for u in cfg["urls"]}:
+        return False
+    cfg["urls"].append(url)
+    cfg.setdefault("nicknames", {})[url] = f"{group} (new URL)"
+    cfg.setdefault("sites", {}).setdefault(url, {})["rl_group"] = group
+    save_config(cfg)
+    add_log("INFO", f"Site added from ransomware.live: {group} ({url})")
+    return True
+
+
+def rl_notify_new_url(cfg, group, loc, down=False, added=False):
+    add_log("ALERT", f"🔗 New {group} URL on ransomware.live: {loc['url']}")
+    if not _dc_enabled(cfg):
+        return
+    mention, allowed = _dc_mention(cfg)
+    lines = [f"ransomware.live now lists a URL for **{_md(group)}** that webmon isn't monitoring."]
+    if down:
+        lines.append("🔴 Your current site for this group is down, so this may be where it moved.")
+    lines.append("✅ Added to webmon and being checked." if added
+                 else "Add it in webmon (› Monitored Sites) to start checking it.")
+    av = loc.get("available")
+    embed = {"title": _trim(f"🔗 New {group} URL", 256), "description": "\n".join(lines),
+             "color": DC_AMBER, "timestamp": _utc_iso(), "footer": _footer(),
+             "fields": [{"name": "URL", "value": _trim(f"`{loc['url']}`", 1024), "inline": False}]
+             + ([{"name": "Type", "value": _trim(loc["type"], 100), "inline": True}] if loc.get("type") else [])
+             + ([{"name": "ransomware.live says", "value": "online" if av else "offline", "inline": True}]
+                if av is not None else [])}
+    payload = {"content": f"{mention} 🔗 New {_md(group)} URL on ransomware.live".strip(),
+               "embeds": [embed], "allowed_mentions": allowed}
+    msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
+    add_log("INFO" if msg is not None else "ERROR", f"New-URL alert to Discord: {err or 'sent'}")
+
+
 # ── Names from other webmon modules ──────────────────────────────
 # Imported at the BOTTOM on purpose: by the time another module asks for
 # one of this module's names, everything above already exists, so the
 # modules can use each other without circular-import errors.
 from webmon.core import (
     _safe, add_log, DC_AMBER, DC_BLUE, DC_RED, load_config, load_state, nickname_for,
-    read_version,
+    read_version, save_config,
 )  # noqa: E402
 from webmon.discord_out import (
     _bot_can_post, _btn, _components, _dc_enabled, _dc_hook, _dc_load_rt, _dc_mention,

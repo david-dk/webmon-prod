@@ -1,0 +1,91 @@
+"""2.7 new-URL watch: linking sites to ransomware.live groups and alerting on
+new URLs. The API and Discord are faked (no network).
+
+    python3 tests/feature_test_urlwatch.py
+"""
+import os
+import sys
+import tempfile
+
+tmp = tempfile.mkdtemp(prefix="wmu-")
+os.environ.update(WEBMON_CONFIG=f"{tmp}/cfg.json", WEBMON_STATE=f"{tmp}/state.json",
+                  WEBMON_SNAPSHOTS=f"{tmp}/snaps", WEBMON_AUTOSTART="0", WEBMON_ENV="prod")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import webmon_gui  # noqa: E402,F401
+from webmon import rlive  # noqa: E402
+from webmon.core import load_config, save_config, save_state  # noqa: E402
+
+fails = []
+
+
+def check(name, got, want):
+    ok = got == want
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"\n   got:  {got!r}\n   want: {want!r}"))
+    if not ok:
+        fails.append(name)
+
+
+OLD, NEW, MIRROR = "genesisold.onion", "genesisnew.onion", "akiramirror.onion"
+API = {"/groups": [
+    {"name": "genesis", "locations": [{"fqdn": OLD, "slug": f"http://{OLD}", "available": False}]},
+    {"name": "akira", "locations": [{"fqdn": "akira1.onion", "slug": "http://akira1.onion/", "available": True}]},
+]}
+
+
+def fake_get(cfg, path, params=None, ttl=600):
+    if path == "/groups":
+        return API["/groups"], None
+    name = path.rsplit("/", 1)[-1]
+    for g in API["/groups"]:
+        if g["name"] == name:
+            return g, None
+    return [], None
+
+
+sent = []
+rlive.rl_get = fake_get
+rlive.rl_notify_new_url = lambda cfg, g, loc, down=False, added=False: sent.append((g, loc["host"], down, added))
+
+cfg = load_config()
+cfg.update(rlive_enabled=True, rlive_api_key="k", rlive_url_watch=True,
+           urls=[f"http://{OLD}/blog", "http://akira1.onion/", "http://manual.onion/"])
+cfg.setdefault("sites", {})["http://manual.onion/"] = {"rl_group": "akira"}
+save_config(cfg)
+cfg = load_config()
+
+links = rlive.rl_site_links(cfg)
+check("auto link by host", links[f"http://{OLD}/blog"], {"group": "genesis", "auto": True})
+check("manual link wins", links["http://manual.onion/"], {"group": "akira", "auto": False})
+
+check("first run is quiet", rlive.rl_url_watch(cfg, force=True), 0)
+
+API["/groups"][0]["locations"].append({"fqdn": NEW, "slug": f"http://{NEW}", "available": True})
+check("new genesis URL alerts", rlive.rl_url_watch(cfg, force=True), 1)
+check("alert names the group and host", sent[-1][:2], ("genesis", NEW))
+check("same URL doesn't alert twice", rlive.rl_url_watch(cfg, force=True), 0)
+
+API["/groups"][1]["locations"].append({"fqdn": "akira1.onion", "slug": "http://akira1.onion/x"})
+check("a URL you already monitor doesn't alert", rlive.rl_url_watch(cfg, force=True), 0)
+
+# throttle: not forced, checked just now -> skipped
+API["/groups"][1]["locations"].append({"fqdn": MIRROR, "slug": f"http://{MIRROR}", "available": True})
+check("throttled between checks", rlive.rl_url_watch(cfg), 0)
+
+# a fresh link to a group whose site is down: live URL alerts on the first run
+os.remove(rlive.RLIVE_STATE_FILE)
+save_state({f"http://{OLD}/blog": {"down_alerted": True}})
+cfg["rlive_urlwatch_autoadd"] = True
+save_config(cfg)
+cfg = load_config()
+cfg["urls"] = [f"http://{OLD}/blog"]
+save_config(cfg)
+cfg = load_config()
+check("down site: live URL alerts on first run", rlive.rl_url_watch(cfg, force=True), 1)
+check("…and is added to webmon", sent[-1][2:], (True, True))
+cfg = load_config()
+check("added site is linked to the group", (cfg["sites"].get(f"http://{NEW}") or {}).get("rl_group"), "genesis")
+check("added site nickname", cfg["nicknames"].get(f"http://{NEW}"), "genesis (new URL)")
+
+print(f"\n{'ALL PASS' if not fails else str(len(fails)) + ' FAILED'}")
+sys.exit(1 if fails else 0)

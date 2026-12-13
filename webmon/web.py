@@ -176,6 +176,7 @@ def add_url():
     data = request.json
     url = data.get("url", "").strip()
     nickname = (data.get("nickname") or "").strip()
+    rl_grp = (data.get("rl_group") or "").strip()
     if not url:
         return jsonify({"ok": False, "error": "Empty URL"})
     if url in cfg["urls"]:
@@ -183,6 +184,8 @@ def add_url():
     cfg["urls"].append(url)
     if nickname:
         cfg.setdefault("nicknames", {})[url] = nickname
+    if rl_grp:
+        cfg.setdefault("sites", {}).setdefault(url, {})["rl_group"] = rl_grp
     save_config(cfg)
     add_log("INFO", f"Site added: {nickname + ' ' if nickname else ''}({url})")
     if cfg.get("discord_group_channels"):
@@ -485,6 +488,46 @@ def rlive_test():
     return jsonify({"ok": ok, "detail": detail if ok else None, "error": None if ok else detail})
 
 
+@app.route("/api/rlive/groups", methods=["GET"])
+def rlive_groups():
+    """2.7: every group ransomware.live tracks, with its URLs (for the pickers)."""
+    cfg = load_config()
+    if not rl_enabled(cfg):
+        return jsonify({"ok": False, "error": "Turn on ransomware.live and add your API key in ⚙ first"})
+    groups, err = rl_groups_index(cfg)
+    if groups is None:
+        return jsonify({"ok": False, "error": err})
+    return jsonify({"ok": True, "groups": groups})
+
+
+@app.route("/api/rlive/links", methods=["GET"])
+def rlive_links():
+    """2.7: which ransomware.live group each site is linked to."""
+    cfg = load_config()
+    if not rl_enabled(cfg):
+        return jsonify({"ok": True, "links": {}})
+    return jsonify({"ok": True, "links": rl_site_links(cfg)})
+
+
+@app.route("/api/site_rlgroup", methods=["POST"])
+def set_site_rlgroup():
+    """2.7: link a site to a ransomware.live group by hand ("" = back to automatic)."""
+    cfg = load_config()
+    data = request.json or {}
+    url = (data.get("url") or "").strip()
+    if url not in cfg["urls"]:
+        return jsonify({"ok": False, "error": "Unknown URL"})
+    site = cfg.setdefault("sites", {}).setdefault(url, {})
+    g = (data.get("rl_group") or "").strip()
+    if g:
+        site["rl_group"] = g
+    else:
+        site.pop("rl_group", None)
+    save_config(cfg)
+    add_log("INFO", f"ransomware.live group for {nickname_for(cfg, url)}: {g or 'automatic'}")
+    return jsonify({"ok": True})
+
+
 @app.route("/api/discord/bot", methods=["GET"])
 def discord_bot_status():
     return jsonify(bot_status())
@@ -655,7 +698,7 @@ from webmon.deadlines import (
     start_deadline_loop, update_deadline_board,
 )  # noqa: E402
 from webmon.rlive import (
-    rl_enabled, rl_validate,
+    rl_enabled, rl_groups_index, rl_site_links, rl_validate,
 )  # noqa: E402
 from webmon.discord_channels import (
     _slug, auto_setup_discord, ensure_country_channels, refresh_discord_names,

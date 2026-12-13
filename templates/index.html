@@ -158,6 +158,14 @@ body::after {
 .url-status.paused { background: var(--bg3); color: var(--text-dim); }
 .url-status.priority { background: var(--red-dim); color: var(--red); border: 1px solid var(--red); }
 .url-status.api { background: var(--blue-dim); color: var(--blue); }
+.url-status.rl { background: #5865f21a; color: #aab2ff; border: 1px solid #5865f280; cursor: pointer; }
+.url-status.rl.none { color: var(--text-dim); border-color: var(--border); background: none; }
+.url-actions .btn-link { background: #5865f21a; color: #aab2ff; border-color: #5865f2; }
+.url-actions .btn-link:hover { background: #5865f2; color: var(--bg); }
+.rl-urls { list-style: none; margin: 10px 0; padding: 0; }
+.rl-urls li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; word-break: break-all; }
+.rl-urls .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-dim); }
+.rl-urls .dot.on { background: var(--green); }
 .url-actions { display: flex; gap: 8px; flex-shrink: 0; justify-content: flex-end; }
 /* 1.5: fixed button widths so rows line up whatever the labels say */
 .url-actions .btn { height: 32px; padding: 0; text-align: center; display: inline-flex; align-items: center; justify-content: center; }
@@ -483,6 +491,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                         <input type="text" id="newNick" class="form-input" placeholder="nickname (optional)">
                     </div>
                     <button class="btn btn-green btn-sm" onclick="addUrl()">+ ADD</button>
+                    <button class="btn btn-discord btn-sm" onclick="openRlPicker()" title="Pick a group from ransomware.live and choose which of its URLs to monitor">🌐 FROM RANSOMWARE.LIVE</button>
                 </div>
                 <ul class="url-list" id="urlList">
                     <li class="empty-state"><div class="icon">◎</div>No sites added yet</li>
@@ -879,6 +888,22 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 </div>
                 <ul class="url-list" id="rlKwList" style="margin-bottom:14px;"></ul>
 
+                <div class="sub">New URL watch</div>
+                <div class="form-hint" style="margin:0 0 10px;">Each site is linked to its ransomware.live group automatically when ransomware.live lists its URL, or by hand with the 🔗 button on the site (e.g. a site ransomware.live doesn't list). Linked groups are checked for URLs you don't monitor.</div>
+                <div class="toggles" style="margin-bottom:12px;">
+                    <label class="toggle"><input type="checkbox" data-cfg="rlive_url_watch">
+                        <div><div class="toggle-title">🔗 Alert when a group gets a new URL</div><div class="toggle-hint">Posts to the Discord keyword channel. Starts quietly (old mirrors aren't alerted), except a live URL for a group whose site is already down. Checked hourly while one of the group's sites is down.</div></div></label>
+                    <label class="toggle"><input type="checkbox" data-cfg="rlive_urlwatch_autoadd">
+                        <div><div class="toggle-title">➕ Add the new URL to webmon too</div><div class="toggle-hint">Added as "&lt;group&gt; (new URL)" and linked to the group. Check its settings afterwards (wait selector, text only) like any new site.</div></div></label>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Check linked groups every</label>
+                    <select class="form-select" data-cfg="rlive_urlwatch_hours" data-type="number">
+                        <option value="1">1 hour</option><option value="3">3 hours</option>
+                        <option value="6">6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option>
+                    </select>
+                </div>
+
                 <div class="btn-wrap">
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/rlive/test', 'Key works')">✅ Test key</button>
                     <button class="btn btn-discord btn-sm" onclick="dcAction('/api/discord/headstart', 'Scoreboard posted')">🏁 Post head-start scoreboard</button>
@@ -907,6 +932,8 @@ let logInterval;
 let CFG = { urls: [], nicknames: {}, paused_urls: [] };
 let STATE = {};
 let SHOTS = {};
+let RL_LINKS = {};      // 2.7: {url: {group, auto}}
+let RL_GROUPS = null;   // 2.7: cached /api/rlive/groups
 
 let _savedTimer = null;
 function flashSaved(state) {
@@ -960,6 +987,7 @@ async function loadConfig() {
     document.getElementById('verText').textContent = 'v' + (data.version || '1.38');
 
     renderUrls();
+    loadRlLinks();
     renderGallery();
     renderKeywords();
     renderPrioritySummary();
@@ -990,6 +1018,7 @@ const ICONS = {
     bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>',
     pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>',
     play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>',
+    link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg>',
     trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
 };
 
@@ -1038,12 +1067,14 @@ function renderUrls() {
                         ${(status === 'ok' || status === 'error') ? '' : `<span class="url-status ${status}">${status}</span>`}
                         ${prio ? '<span class="url-status priority" title="Every change escalates to the keyword channel + HA webhook">\ud83d\udea8 priority</span>' : ''}
                         ${isApi(url) ? '<span class="url-status api" title="Diffed from the site JSON API, not a rendered page">api</span>' : ''}
+                        ${rlBadge(url, i)}
                         CHECKED: ${lastChecked} &nbsp;|&nbsp; CHANGED: ${lastChanged}
                     </div>
                 </div>
                 ${uptimeHtml(s)}
                 <div class="url-actions">
                     <button class="btn btn-sm btn-nick" onclick="editNick(${i})" title="Set nickname" aria-label="Set nickname">${ICONS.pen}</button>
+                    <button class="btn btn-sm btn-link" onclick="openRlLink(${i})" title="Link to a ransomware.live group" aria-label="Link to a ransomware.live group">${ICONS.link}</button>
                     <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" onclick="togglePriority(${i})" title="${prio ? 'Priority ON: every change escalates. Click to turn off' : 'Priority off. Click to escalate every change on this site'}" aria-label="${prio ? 'Turn priority off' : 'Turn priority on'}" aria-pressed="${prio}">${ICONS.bell}</button>
                     <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})" title="${paused ? 'Resume' : 'Pause'}" aria-label="${paused ? 'Resume' : 'Pause'}">${paused ? ICONS.play : ICONS.pause}</button>
                     <button class="btn btn-red btn-sm btn-del" onclick="removeUrl(${i})" title="Remove site" aria-label="Remove site">${ICONS.trash}</button>
@@ -1521,6 +1552,106 @@ async function openSite(encUrl) {
 }
 
 function closeModal() { document.getElementById('modal').classList.remove('open'); }
+
+// ─── 2.7: ransomware.live group links and picker ───
+async function loadRlLinks() {
+    const d = await api('/api/rlive/links');
+    RL_LINKS = (d && d.links) || {};
+    renderUrls();
+}
+function rlBadge(url, i) {
+    if (!CFG.rlive_enabled) return '';
+    const ln = RL_LINKS[url];
+    if (!ln) return '';
+    if (!ln.group) return `<span class="url-status rl none" onclick="openRlLink(${i})" title="Not linked to a ransomware.live group. Click to link">🔗 not linked</span>`;
+    return `<span class="url-status rl" onclick="openRlLink(${i})" title="${ln.auto ? 'Linked automatically (ransomware.live lists this URL)' : 'Linked by hand'}. Click to change">🔗 ${escHtml(ln.group)}${ln.auto ? ' · auto' : ''}</span>`;
+}
+async function rlGroups() {
+    if (RL_GROUPS) return RL_GROUPS;
+    const d = await api('/api/rlive/groups');
+    if (!d.ok) { toast(d.error || 'Could not load ransomware.live groups', 'error'); return null; }
+    RL_GROUPS = d.groups || [];
+    return RL_GROUPS;
+}
+function rlFind(name) {
+    const n = (name || '').trim().toLowerCase();
+    return (RL_GROUPS || []).find(g => g.name.toLowerCase() === n) || null;
+}
+function rlUrlList(g, checkable) {
+    if (!g) return '';
+    if (!g.urls.length) return '<div class="form-hint">ransomware.live lists no URLs for this group.</div>';
+    const mine = new Set((CFG.urls || []).map(u => { try { return new URL(u.includes('://') ? u : 'http://' + u).hostname.toLowerCase(); } catch (e) { return ''; } }));
+    return '<ul class="rl-urls">' + g.urls.map((x, j) => {
+        const have = mine.has(x.host);
+        const box = checkable ? `<input type="checkbox" data-rlu="${j}" ${have ? 'disabled' : (x.available ? 'checked' : '')}>` : '';
+        return `<li>${box}<span class="dot ${x.available ? 'on' : ''}" title="${x.available ? 'online' : 'offline'} on ransomware.live"></span>
+            <span style="flex:1;">${escHtml(x.url)}${x.type ? ` <span style="color:var(--text-dim);">· ${escHtml(x.type)}</span>` : ''}</span>
+            ${have ? '<span style="color:var(--green);">monitored</span>' : ''}</li>`;
+    }).join('') + '</ul>';
+}
+function rlGroupInput(id, value) {
+    const opts = (RL_GROUPS || []).map(g => `<option value="${escHtml(g.name)}">`).join('');
+    return `<input class="form-input" id="${id}" list="${id}List" value="${escHtml(value || '')}" placeholder="type to search ${(RL_GROUPS || []).length} groups" autocomplete="off">
+        <datalist id="${id}List">${opts}</datalist>`;
+}
+function openRlModal(title, html) {
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('modal').classList.add('open');
+}
+
+async function openRlLink(i) {
+    const url = (CFG.urls || [])[i];
+    if (!(await rlGroups())) return;
+    const ln = RL_LINKS[url] || {};
+    const manual = (siteCfg(url).rl_group || '');
+    openRlModal('LINK TO RANSOMWARE.LIVE', `
+        <div class="form-hint" style="word-break:break-all;margin-bottom:12px;">${escHtml(nick(url) || url)}</div>
+        <div class="form-group"><label class="form-label">Group</label>${rlGroupInput('rlLinkIn', manual || ln.group)}</div>
+        <div class="form-hint">${ln.auto && ln.group ? 'Linked automatically: ransomware.live lists this URL for ' + escHtml(ln.group) + '.' : (manual ? 'Linked by hand.' : 'Not linked yet.')} Leave empty to go back to automatic.</div>
+        <div id="rlLinkUrls"></div>
+        <div class="btn-group"><button class="btn btn-green btn-sm" onclick="saveRlLink(${i})">SAVE</button>
+        <button class="btn btn-sm" onclick="closeModal()">CANCEL</button></div>`);
+    const inp = document.getElementById('rlLinkIn');
+    const show = () => { document.getElementById('rlLinkUrls').innerHTML = rlUrlList(rlFind(inp.value), false); };
+    inp.addEventListener('input', show); show();
+}
+async function saveRlLink(i) {
+    const url = (CFG.urls || [])[i];
+    const val = document.getElementById('rlLinkIn').value.trim();
+    if (val && !rlFind(val) && !confirm(val + ' isn\'t a group ransomware.live lists, so it can\'t be watched for new URLs. Save anyway?')) return;
+    const d = await api('/api/site_rlgroup', 'POST', { url, rl_group: rlFind(val) ? rlFind(val).name : val });
+    if (d.ok) { toast(val ? 'Linked to ' + val : 'Back to automatic'); closeModal(); loadConfig(); }
+    else toast(d.error || 'Error', 'error');
+}
+
+async function openRlPicker() {
+    if (!(await rlGroups())) return;
+    openRlModal('ADD FROM RANSOMWARE.LIVE', `
+        <div class="form-group"><label class="form-label">Group</label>${rlGroupInput('rlPickIn', '')}</div>
+        <div id="rlPickUrls" class="form-hint">Pick a group to see its URLs. 🟢 = online on ransomware.live.</div>
+        <div class="btn-group"><button class="btn btn-green btn-sm" onclick="addRlPicked()">+ ADD SELECTED</button>
+        <button class="btn btn-sm" onclick="closeModal()">CANCEL</button></div>`);
+    const inp = document.getElementById('rlPickIn');
+    inp.addEventListener('input', () => {
+        const g = rlFind(inp.value);
+        document.getElementById('rlPickUrls').innerHTML = g ? rlUrlList(g, true) : 'Pick a group to see its URLs. 🟢 = online on ransomware.live.';
+    });
+    inp.focus();
+}
+async function addRlPicked() {
+    const g = rlFind(document.getElementById('rlPickIn').value);
+    if (!g) { toast('Pick a group from the list', 'error'); return; }
+    const picked = [...document.querySelectorAll('#rlPickUrls input[data-rlu]:checked')].map(b => g.urls[+b.dataset.rlu]);
+    if (!picked.length) { toast('Tick at least one URL', 'error'); return; }
+    let ok = 0;
+    for (const [j, x] of picked.entries()) {
+        const nickname = picked.length > 1 ? `${g.name} ${j + 1}` : g.name;
+        const d = await api('/api/urls', 'POST', { url: x.url, nickname, rl_group: g.name });
+        if (d.ok) ok++; else toast(x.url + ': ' + (d.error || 'Error'), 'error');
+    }
+    if (ok) { toast(`Added ${ok} site${ok > 1 ? 's' : ''} for ${g.name}`); closeModal(); loadConfig(); }
+}
 
 // ─── 1.8: group channel names, ransomware.live watch list ───
 function renderGroupList() {

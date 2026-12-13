@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.6.5"
+APP_VERSION = "2.7.0"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -150,6 +150,9 @@ DEFAULT_CONFIG = {
     "rlive_race_feed": False,             # 2.6: #head-start, webmon vs ransomware.live (webmon/race.py)
     "rlive_race_losses": True,            # 2.6: also post losses and misses (off: wins only)
     "rlive_countries": "AU",
+    "rlive_url_watch": False,             # 2.7: alert when a linked group gets a URL you don't monitor
+    "rlive_urlwatch_hours": 6,            # 2.7: how often each linked group is checked (hourly while down)
+    "rlive_urlwatch_autoadd": False,      # 2.7: also add the new URL to webmon
     "discord_country_webhook_url": "",    # used only if the bot can't create the country channel
     # dev 1.39: PRIORITY sites. Second, independent escalation path. Keywords
     # fire when a watched NAME appears anywhere; priority fires on ANY change to

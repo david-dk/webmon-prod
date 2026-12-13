@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.7.0 (2026-12-13)
+
+New URL watch (ransomware.live, off until you tick it in ⚙ › ransomware.live):
+
+- Each site is linked to a ransomware.live group: automatically when
+  ransomware.live lists its URL, or by hand with the new 🔗 button on the
+  site (for sites it doesn't list, e.g. one you added yourself). The link
+  shows as a 🔗 badge on the site row.
+- Linked groups are checked every 6 hours (1 to 24), hourly while one of
+  their sites is down. A URL ransomware.live lists that you don't monitor
+  posts a "🔗 New <group> URL" alert to the Discord keyword channel.
+  Starts quietly (old mirrors aren't alerted), except a live URL for a group
+  whose site is already down. Optional: add the new URL to webmon too.
+- 🌐 FROM RANSOMWARE.LIVE next to + ADD: search a group, see its URLs
+  (online / offline / already monitored), tick the ones to add. They're
+  added linked to the group. Typing a URL and nickname by hand still works.
+- New tests/feature_test_urlwatch.py (13 checks).
+
 ## v2.6.5 (2026-12-13)
 
 - Fix: alerts in actor channels (e.g. #2027-dataleaks) posted silently (the
