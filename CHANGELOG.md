@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.7.1 (2026-12-13)
+
+- Fix: every group showed "ransomware.live lists no URLs for this group".
+  The PRO API's group list has names only; the URLs are in each group's own
+  record. The 🔗 link box and 🌐 FROM RANSOMWARE.LIVE now load a group's URLs
+  when you pick it.
+- Automatic links work the same way: a site is linked when a group named like
+  its nickname (or channel name) lists the site's URL. Looked up in the
+  background a few calls at a time and kept for a day; "not linked" shows
+  until then. Clearing a hand-made link looks again straight away.
+
 ## v2.7.0 (2026-12-13)
 
 New URL watch (ransomware.live, off until you tick it in ⚙ › ransomware.live):

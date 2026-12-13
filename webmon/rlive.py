@@ -587,8 +587,9 @@ def _rl_locations(g):
 
 
 def rl_groups_index(cfg, ttl=RL_GROUPS_TTL):
-    """Every group ransomware.live tracks with its URLs, cached for 6 hours.
-    Returns ([{name, urls: [...]}, ...], err)."""
+    """Every group ransomware.live tracks, cached for 6 hours.
+    Returns ([{name, alt}, ...], err). The PRO list has names only: URLs come
+    from each group's own record (rl_group_urls)."""
     data, err = rl_get(cfg, "/groups", ttl=ttl)
     if data is None:
         return None, err
@@ -596,34 +597,81 @@ def rl_groups_index(cfg, ttl=RL_GROUPS_TTL):
         data = data.get("groups") or next((v for v in data.values() if isinstance(v, list)), [])
     out = []
     for g in data or []:
-        if isinstance(g, dict) and (g.get("name") or g.get("group")):
-            out.append({"name": str(g.get("name") or g.get("group")).strip(), "urls": _rl_locations(g)})
+        if isinstance(g, str):
+            g = {"group": g}
+        if isinstance(g, dict) and (g.get("group") or g.get("name")):
+            out.append({"name": str(g.get("group") or g.get("name")).strip(),
+                        "alt": str(g.get("altname") or "").strip()})
     out.sort(key=lambda g: g["name"].lower())
     return out, None
 
 
-def rl_auto_group(cfg, url, index=None):
-    """The ransomware.live group that lists this site's host, or ""."""
-    if index is None:
-        index, _ = rl_groups_index(cfg)
-    h = _host(url)
+def rl_group_urls(cfg, name):
+    """A group's URLs from its ransomware.live record. Returns ([...], err)."""
+    g, err = rl_group(cfg, name)
+    if g is None:
+        return None, err
+    return _rl_locations(g), None
+
+
+def _auto_candidates(cfg, url, index):
+    """Groups whose name looks like this site's nickname or channel name."""
+    names = {_alnum(nickname_for(cfg, url)),
+             _alnum((((cfg.get("sites") or {}).get(url) or {}).get("group") or ""))}
+    names = {n for n in names if len(n) >= 3}
+    out = []
     for g in index or []:
-        if any(x["host"] == h for x in g["urls"]):
-            return g["name"]
-    return ""
+        for gn in (_alnum(g["name"]), _alnum(g.get("alt"))):
+            if len(gn) >= 3 and any(n == gn or n.startswith(gn) or gn.startswith(n) for n in names):
+                out.append(g["name"])
+                break
+    return out[:3]
+
+
+def rl_resolve_auto_links(cfg=None, budget=10):
+    """Find each unlinked site's group automatically: groups named like the
+    site whose ransomware.live record lists the site's host. Results are kept
+    for a day (a miss too), so this costs a few calls per new site."""
+    cfg = cfg or load_config()
+    if not rl_enabled(cfg):
+        return 0
+    index, _ = rl_groups_index(cfg)
+    if not index:
+        return 0
+    st = _rl_load()
+    auto = st.setdefault("auto_links", {})
+    now, done = time.time(), 0
+    for u in cfg.get("urls", []):
+        if done >= budget:
+            break
+        if (((cfg.get("sites") or {}).get(u) or {}).get("rl_group") or "").strip():
+            continue
+        if now - float((auto.get(u) or {}).get("t", 0)) < 86400:
+            continue
+        h, found = _host(u), ""
+        for name in _auto_candidates(cfg, u, index):
+            done += 1
+            urls, _ = rl_group_urls(cfg, name)
+            if urls and any(x["host"] == h for x in urls):
+                found = name
+                break
+        auto[u] = {"group": found, "t": now}
+    for u in [u for u in auto if u not in cfg.get("urls", [])]:
+        auto.pop(u, None)
+    _rl_save(st)
+    return done
 
 
 def rl_site_links(cfg, index=None):
     """{url: {"group": name, "auto": bool}} for every site (group "" = not linked)."""
-    if index is None and rl_enabled(cfg):
-        index, _ = rl_groups_index(cfg)
+    auto = _rl_load().get("auto_links") or {}
     out = {}
     for u in cfg.get("urls", []):
         manual = (((cfg.get("sites") or {}).get(u) or {}).get("rl_group") or "").strip()
         if manual:
             out[u] = {"group": manual, "auto": False}
         else:
-            out[u] = {"group": rl_auto_group(cfg, u, index), "auto": True}
+            out[u] = {"group": (auto.get(u) or {}).get("group", ""), "auto": True}
     return out
 
 
@@ -632,11 +680,8 @@ def rl_url_watch(cfg=None, force=False):
     cfg = cfg or load_config()
     if not (rl_enabled(cfg) and cfg.get("rlive_url_watch")):
         return 0
-    index, err = rl_groups_index(cfg)
-    if index is None:
-        add_log("WARN", f"ransomware.live URL watch: {err}")
-        return 0
-    links = rl_site_links(cfg, index)
+    _safe(rl_resolve_auto_links, cfg)
+    links = rl_site_links(cfg)
     groups = {}
     state = load_state()
     paused = set(cfg.get("paused_urls", []))
@@ -745,3 +790,4 @@ from webmon.records import (
     _favicon, flag,
 )  # noqa: E402
 from webmon.race import race_after_poll  # noqa: E402
+from webmon.records import _alnum  # noqa: E402

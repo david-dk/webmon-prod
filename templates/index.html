@@ -1577,6 +1577,21 @@ function rlFind(name) {
     const n = (name || '').trim().toLowerCase();
     return (RL_GROUPS || []).find(g => g.name.toLowerCase() === n) || null;
 }
+const RL_URLS = {};   // 2.7.1: group name -> URLs (fetched per group)
+async function rlShowUrls(elId, name, checkable) {
+    const el = document.getElementById(elId);
+    const g = rlFind(name);
+    if (!g) { el.innerHTML = checkable ? 'Pick a group to see its URLs. 🟢 = online on ransomware.live.' : ''; return; }
+    el.dataset.group = g.name;
+    if (!RL_URLS[g.name]) {
+        el.innerHTML = '<div class="form-hint">Loading ' + escHtml(g.name) + '…</div>';
+        const d = await api('/api/rlive/group_urls?name=' + encodeURIComponent(g.name));
+        if (!d.ok) { el.innerHTML = '<div class="form-hint">' + escHtml(d.error || 'Could not load URLs') + '</div>'; return; }
+        RL_URLS[g.name] = d.urls || [];
+    }
+    if (el.dataset.group !== g.name) return;   // the user moved on to another group
+    el.innerHTML = rlUrlList({ name: g.name, urls: RL_URLS[g.name] }, checkable);
+}
 function rlUrlList(g, checkable) {
     if (!g) return '';
     if (!g.urls.length) return '<div class="form-hint">ransomware.live lists no URLs for this group.</div>';
@@ -1613,7 +1628,7 @@ async function openRlLink(i) {
         <div class="btn-group"><button class="btn btn-green btn-sm" onclick="saveRlLink(${i})">SAVE</button>
         <button class="btn btn-sm" onclick="closeModal()">CANCEL</button></div>`);
     const inp = document.getElementById('rlLinkIn');
-    const show = () => { document.getElementById('rlLinkUrls').innerHTML = rlUrlList(rlFind(inp.value), false); };
+    const show = () => rlShowUrls('rlLinkUrls', inp.value, false);
     inp.addEventListener('input', show); show();
 }
 async function saveRlLink(i) {
@@ -1633,16 +1648,13 @@ async function openRlPicker() {
         <div class="btn-group"><button class="btn btn-green btn-sm" onclick="addRlPicked()">+ ADD SELECTED</button>
         <button class="btn btn-sm" onclick="closeModal()">CANCEL</button></div>`);
     const inp = document.getElementById('rlPickIn');
-    inp.addEventListener('input', () => {
-        const g = rlFind(inp.value);
-        document.getElementById('rlPickUrls').innerHTML = g ? rlUrlList(g, true) : 'Pick a group to see its URLs. 🟢 = online on ransomware.live.';
-    });
+    inp.addEventListener('input', () => rlShowUrls('rlPickUrls', inp.value, true));
     inp.focus();
 }
 async function addRlPicked() {
     const g = rlFind(document.getElementById('rlPickIn').value);
     if (!g) { toast('Pick a group from the list', 'error'); return; }
-    const picked = [...document.querySelectorAll('#rlPickUrls input[data-rlu]:checked')].map(b => g.urls[+b.dataset.rlu]);
+    const picked = [...document.querySelectorAll('#rlPickUrls input[data-rlu]:checked')].map(b => (RL_URLS[g.name] || [])[+b.dataset.rlu]);
     if (!picked.length) { toast('Tick at least one URL', 'error'); return; }
     let ok = 0;
     for (const [j, x] of picked.entries()) {

@@ -506,7 +506,22 @@ def rlive_links():
     cfg = load_config()
     if not rl_enabled(cfg):
         return jsonify({"ok": True, "links": {}})
-    return jsonify({"ok": True, "links": rl_site_links(cfg)})
+    links = rl_site_links(cfg)
+    if any(not ln["group"] for ln in links.values()):
+        _in_background(rl_resolve_auto_links, cfg)   # finds auto links (a few calls, kept a day)
+    return jsonify({"ok": True, "links": links})
+
+
+@app.route("/api/rlive/group_urls", methods=["GET"])
+def rlive_group_urls():
+    """2.7.1: one group's URLs (the PRO group list has names only)."""
+    cfg = load_config()
+    if not rl_enabled(cfg):
+        return jsonify({"ok": False, "error": "ransomware.live is off"})
+    urls, err = rl_group_urls(cfg, request.args.get("name", ""))
+    if urls is None:
+        return jsonify({"ok": False, "error": err})
+    return jsonify({"ok": True, "urls": urls})
 
 
 @app.route("/api/site_rlgroup", methods=["POST"])
@@ -524,6 +539,11 @@ def set_site_rlgroup():
     else:
         site.pop("rl_group", None)
     save_config(cfg)
+    if not g:   # back to automatic: look again now, not tomorrow
+        st = _rl_load()
+        (st.get("auto_links") or {}).pop(url, None)
+        _rl_save(st)
+        _in_background(rl_resolve_auto_links)
     add_log("INFO", f"ransomware.live group for {nickname_for(cfg, url)}: {g or 'automatic'}")
     return jsonify({"ok": True})
 
@@ -698,7 +718,8 @@ from webmon.deadlines import (
     start_deadline_loop, update_deadline_board,
 )  # noqa: E402
 from webmon.rlive import (
-    rl_enabled, rl_groups_index, rl_site_links, rl_validate,
+    rl_enabled, rl_group_urls, rl_groups_index, rl_resolve_auto_links, rl_site_links,
+    rl_validate, _rl_load, _rl_save,
 )  # noqa: E402
 from webmon.discord_channels import (
     _slug, auto_setup_discord, ensure_country_channels, refresh_discord_names,

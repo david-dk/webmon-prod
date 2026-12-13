@@ -27,18 +27,22 @@ def check(name, got, want):
 
 
 OLD, NEW, MIRROR = "genesisold.onion", "genesisnew.onion", "akiramirror.onion"
+# PRO shape: /groups has names only, /groups/<name> has the locations
 API = {"/groups": [
-    {"name": "genesis", "locations": [{"fqdn": OLD, "slug": f"http://{OLD}", "available": False}]},
-    {"name": "akira", "locations": [{"fqdn": "akira1.onion", "slug": "http://akira1.onion/", "available": True}]},
+    {"group": "genesis", "locations": [{"fqdn": OLD, "slug": f"http://{OLD}", "available": False}]},
+    {"group": "akira", "altname": "Akira Ransomware",
+     "locations": [{"fqdn": "akira1.onion", "slug": "http://akira1.onion/", "available": True}]},
 ]}
+CALLS = []
 
 
 def fake_get(cfg, path, params=None, ttl=600):
+    CALLS.append(path)
     if path == "/groups":
-        return API["/groups"], None
+        return [{"group": g["group"], "altname": g.get("altname"), "victims": 1} for g in API["/groups"]], None
     name = path.rsplit("/", 1)[-1]
     for g in API["/groups"]:
-        if g["name"] == name:
+        if g["group"] == name:
             return g, None
     return [], None
 
@@ -51,9 +55,17 @@ cfg = load_config()
 cfg.update(rlive_enabled=True, rlive_api_key="k", rlive_url_watch=True,
            urls=[f"http://{OLD}/blog", "http://akira1.onion/", "http://manual.onion/"])
 cfg.setdefault("sites", {})["http://manual.onion/"] = {"rl_group": "akira"}
+cfg["nicknames"] = {f"http://{OLD}/blog": "Genesis", "http://akira1.onion/": "Akira blog"}
 save_config(cfg)
 cfg = load_config()
 
+check("group list has names only", rlive.rl_groups_index(cfg)[0][0], {"name": "akira", "alt": "Akira Ransomware"})
+check("group URLs come from the group record", [x["host"] for x in rlive.rl_group_urls(cfg, "genesis")[0]], [OLD])
+check("flat string locations work", rlive._rl_locations({"locations": ["http://x.onion/a"]})[0]["host"], "x.onion")
+rlive.rl_resolve_auto_links(cfg)
+n = len([c for c in CALLS if c != "/groups"])
+rlive.rl_resolve_auto_links(cfg)
+check("auto links are kept (no group lookups the second time)", len([c for c in CALLS if c != "/groups"]), n)
 links = rlive.rl_site_links(cfg)
 check("auto link by host", links[f"http://{OLD}/blog"], {"group": "genesis", "auto": True})
 check("manual link wins", links["http://manual.onion/"], {"group": "akira", "auto": False})
