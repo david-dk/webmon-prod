@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.7.2 (2026-12-13)
+
+- New-URL alerts post to the group's own channel (e.g. #genesis) when
+  "Channel per group" is on, and notify like other alerts there. Without a
+  group channel they still go to the keyword channel.
+
 ## v2.7.1 (2026-12-13)
 
 - Fix: every group showed "ransomware.live lists no URLs for this group".

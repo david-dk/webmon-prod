@@ -892,7 +892,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <div class="form-hint" style="margin:0 0 10px;">Each site is linked to its ransomware.live group automatically when ransomware.live lists its URL, or by hand with the 🔗 button on the site (e.g. a site ransomware.live doesn't list). Linked groups are checked for URLs you don't monitor.</div>
                 <div class="toggles" style="margin-bottom:12px;">
                     <label class="toggle"><input type="checkbox" data-cfg="rlive_url_watch">
-                        <div><div class="toggle-title">🔗 Alert when a group gets a new URL</div><div class="toggle-hint">Posts to the Discord keyword channel. Starts quietly (old mirrors aren't alerted), except a live URL for a group whose site is already down. Checked hourly while one of the group's sites is down.</div></div></label>
+                        <div><div class="toggle-title">🔗 Alert when a group gets a new URL</div><div class="toggle-hint">Posts to the group's own channel (e.g. #genesis) when "Channel per group" is on, otherwise the Discord keyword channel. Starts quietly (old mirrors aren't alerted), except a live URL for a group whose site is already down. Checked hourly while one of the group's sites is down.</div></div></label>
                     <label class="toggle"><input type="checkbox" data-cfg="rlive_urlwatch_autoadd">
                         <div><div class="toggle-title">➕ Add the new URL to webmon too</div><div class="toggle-hint">Added as "&lt;group&gt; (new URL)" and linked to the group. Check its settings afterwards (wait selector, text only) like any new site.</div></div></label>
                 </div>

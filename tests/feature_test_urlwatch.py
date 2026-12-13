@@ -49,7 +49,8 @@ def fake_get(cfg, path, params=None, ttl=600):
 
 sent = []
 rlive.rl_get = fake_get
-rlive.rl_notify_new_url = lambda cfg, g, loc, down=False, added=False: sent.append((g, loc["host"], down, added))
+real_notify = rlive.rl_notify_new_url
+rlive.rl_notify_new_url = lambda cfg, g, loc, down=False, added=False, site=None: sent.append((g, loc["host"], down, added))
 
 cfg = load_config()
 cfg.update(rlive_enabled=True, rlive_api_key="k", rlive_url_watch=True,
@@ -98,6 +99,17 @@ check("…and is added to webmon", sent[-1][2:], (True, True))
 cfg = load_config()
 check("added site is linked to the group", (cfg["sites"].get(f"http://{NEW}") or {}).get("rl_group"), "genesis")
 check("added site nickname", cfg["nicknames"].get(f"http://{NEW}"), "genesis (new URL)")
+
+# 2.7.2: the alert goes to the group's channel, else the keyword channel
+posts = []
+rlive.dc_send_group_copy = lambda cfg, url, payload, files=None, components=None: (posts.append(("group", url)) or ({"id": 1}, None))
+rlive.dc_send = lambda cfg, kind, payload, *a, **k: (posts.append((kind, None)) or ({"id": 2}, None))
+rlive._dc_enabled = lambda cfg: True
+loc = {"url": "http://n.onion", "host": "n.onion"}
+real_notify(dict(cfg, discord_group_channels=True), "genesis", loc, site_url=f"http://{OLD}/blog")
+check("alert goes to the group channel", posts[-1], ("group", f"http://{OLD}/blog"))
+real_notify(dict(cfg, discord_group_channels=False), "genesis", loc, site_url=f"http://{OLD}/blog")
+check("no group channels: keyword channel", posts[-1], ("keyword", None))
 
 print(f"\n{'ALL PASS' if not fails else str(len(fails)) + ' FAILED'}")
 sys.exit(1 if fails else 0)

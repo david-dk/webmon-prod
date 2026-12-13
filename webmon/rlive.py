@@ -682,13 +682,14 @@ def rl_url_watch(cfg=None, force=False):
         return 0
     _safe(rl_resolve_auto_links, cfg)
     links = rl_site_links(cfg)
-    groups = {}
+    groups, sites = {}, {}
     state = load_state()
     paused = set(cfg.get("paused_urls", []))
     for u, ln in links.items():
         if ln["group"] and u not in paused:
             down = bool((state.get(u) or {}).get("down_alerted"))
             groups[ln["group"]] = groups.get(ln["group"], False) or down
+            sites.setdefault(ln["group"], u)   # 2.7.2: its Discord channel gets the alert
     if not groups:
         return 0
     try:
@@ -726,7 +727,7 @@ def rl_url_watch(cfg=None, force=False):
             added = False
             if cfg.get("rlive_urlwatch_autoadd"):
                 added = _safe(_rl_autoadd, name, x["url"])
-            _safe(rl_notify_new_url, cfg, name, x, down, added)
+            _safe(rl_notify_new_url, cfg, name, x, down, added, sites.get(name))
     _rl_save(st)
     return fired
 
@@ -743,7 +744,7 @@ def _rl_autoadd(group, url):
     return True
 
 
-def rl_notify_new_url(cfg, group, loc, down=False, added=False):
+def rl_notify_new_url(cfg, group, loc, down=False, added=False, site_url=None):
     add_log("ALERT", f"🔗 New {group} URL on ransomware.live: {loc['url']}")
     if not _dc_enabled(cfg):
         return
@@ -762,8 +763,15 @@ def rl_notify_new_url(cfg, group, loc, down=False, added=False):
                 if av is not None else [])}
     payload = {"content": f"{mention} 🔗 New {_md(group)} URL on ransomware.live".strip(),
                "embeds": [embed], "allowed_mentions": allowed}
-    msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
-    add_log("INFO" if msg is not None else "ERROR", f"New-URL alert to Discord: {err or 'sent'}")
+    # 2.7.2: to the group's own channel (e.g. #genesis); the keyword channel if it has none
+    msg, err = None, "no group channel"
+    if site_url and cfg.get("discord_group_channels"):
+        msg, err = dc_send_group_copy(cfg, site_url, payload)
+    where = "group channel"
+    if msg is None:
+        msg, err = dc_send(cfg, "keyword", payload, None, "rlive", "🌐 ransomware.live")
+        where = "keyword channel"
+    add_log("INFO" if msg is not None else "ERROR", f"New-URL alert to Discord ({where}): {err or 'sent'}")
 
 
 # ── Names from other webmon modules ──────────────────────────────
@@ -784,7 +792,7 @@ from webmon.deadlines import (
 )  # noqa: E402
 from webmon.discord_channels import (
     _bot_can_manage, _bot_headers, _category, _gc_lock, _guild_id, _make_channel,
-    _repair_webhook, COUNTRY_CATEGORY, COUNTRY_NAMES, iconed,
+    _repair_webhook, COUNTRY_CATEGORY, COUNTRY_NAMES, dc_send_group_copy, iconed,
 )  # noqa: E402
 from webmon.records import (
     _favicon, flag,
