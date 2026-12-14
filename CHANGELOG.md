@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.7.3 (2026-12-15)
+
+- Fix: 2027 Dataleaks alerts had no company name. The name on each card is
+  an inline tag the generic extractor never reads, so only the write-up got
+  through. New per-site option `auto_cards` finds the repeated victim cards
+  on the page by itself and makes one entry per card ("TWPD LAW | Hundreds
+  of clinical files…"). The "69h left" timer and "SHOW MORE" are left out,
+  so the hourly tick never counts as a change. On for 2027 Dataleaks; the
+  first check after updating re-baselines quietly.
+
 ## v2.7.2 (2026-12-13)
 
 - New-URL alerts post to the group's own channel (e.g. #genesis) when

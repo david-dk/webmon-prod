@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.7.2"
+APP_VERSION = "2.7.3"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -236,6 +236,15 @@ DEFAULT_CONFIG = {
         "http://ebhmkoohccl45qesdbvrjqtyro2hmhkmh6vkyfyjjzfllm3ix72aqaid.onion/leaks.php": {
             "wait_until": "commit",
             "ignore_text": ["INTERLOCK"],
+        },
+        # 2027 Dataleaks (2.7.3): the victim name on each card is an inline tag
+        # the leaf heuristic never reads, so alerts showed only the write-up
+        # with no company name. auto_cards finds the repeated cards itself and
+        # makes one block per card ("TWPD LAW | Hundreds of clinical files…").
+        # The "69h left" timer and "SHOW MORE" are dropped from each card.
+        # Switching it on re-baselines quietly (format_signature), no flood.
+        "http://2027-dataleaks.at/": {
+            "auto_cards": True,
         },
         # Qilin: server-rendered PHP (Yii), names present in initial HTML, so no
         # count-wait/retry needed. But the victim NAME is <a class="item_box-title">
@@ -468,7 +477,8 @@ def effective_cfg(cfg, url):
     # 1.2: more per-site-only keys. A global value for any of these would
     # reshape every other site's extraction.
     for k, empty in (("api_format", ""), ("block_fields", []),
-                     ("block_exclude_selectors", []), ("profile", "")):
+                     ("block_exclude_selectors", []), ("profile", ""),
+                     ("auto_cards", False)):
         if k not in site:
             merged[k] = empty
 

@@ -557,7 +557,7 @@ def extract_content(html, cfg):
     # When a site defines block_selectors, the blocks ARE the content: hash
     # exactly what the diff compares. This keeps the hash stable against page
     # furniture (e.g. INC's per-row view counters) that plain get_text includes.
-    if cfg.get("block_selectors"):
+    if cfg.get("block_selectors") or cfg.get("auto_cards"):
         return "\n".join(segment_blocks(html, cfg))
     soup = BeautifulSoup(html, "html.parser")
     for sel in cfg.get("ignore_selectors", []):
@@ -687,6 +687,8 @@ def format_signature(cfg):
              cfg.get("profile") or "",
              json.dumps(cfg.get("block_selectors") or []),
              json.dumps(cfg.get("block_fields") or [])]
+    if cfg.get("auto_cards"):
+        parts.append("auto_cards")   # appended only when on: other sites keep their signature
     return hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:12]
 
 
@@ -750,6 +752,11 @@ def segment_blocks(html, cfg):
                 blocks.append(text)
         return blocks
 
+    if cfg.get("auto_cards"):
+        cards = _auto_card_blocks(roots, ignore_text)
+        if cards:
+            return cards
+
     blocks = []
     seen = set()
     for root in roots:
@@ -774,6 +781,97 @@ def segment_blocks(html, cfg):
                     and line.lower() not in ignore_text and line not in seen):
                 seen.add(line)
                 blocks.append(line)
+    return blocks
+
+
+# 2.7.3: auto cards. Some leak sites put the victim NAME in an inline tag
+# (<span>, <a>, <b>) inside a card <div> that also holds a description <div>.
+# The leaf heuristic skips the card (it has a block child) and never looks at
+# inline tags, so only the description reached the alerts, with no company
+# name (2027 Dataleaks, Dec 2026). With "auto_cards": True the extractor finds
+# the repeated card layout on the page by itself (no class names needed, so a
+# redesign that keeps cards keeps working) and makes ONE block per card:
+# "TWPD LAW | Hundreds of clinical files…". Page text outside the cards is
+# still kept as ordinary leaf blocks.
+_CARD_UI_RE = re.compile(r"^(show|read|see|view)\s+(more|less|all)$", re.I)
+# "69h left", "2d 4h left", "3 days left": ticks every hour, never part of the entry
+_CARD_LEFT_RE = re.compile(r"^(\d+\s*(d|h|m|s|days?|hours?|hrs?|mins?|minutes?)\s*)+(left|remaining)$", re.I)
+_CARD_MIN = 3          # a layout must repeat at least this often to count as cards
+_CARD_MAX_TEXT = 4000  # bigger than this is a section, not a card
+
+
+def _card_lines(el, ignore_text):
+    out = []
+    for raw in el.get_text("\n", strip=True).split("\n"):
+        line = _WS_RE.sub(" ", raw).strip()
+        line = re.sub(r"^[>»›▸▶►\-–*•]+\s*", "", line).strip()   # "> TWPD LAW" -> "TWPD LAW"
+        if (len(line) < 2 or _is_noise_block(line) or _CARD_UI_RE.match(line)
+                or _CARD_LEFT_RE.match(line) or line.lower() in ignore_text):
+            continue
+        if out and line == out[-1]:
+            continue
+        out.append(line)
+    return out
+
+
+def _auto_card_blocks(roots, ignore_text):
+    """One block per repeated card, or [] when the page has no card layout."""
+    def sig(t):
+        return (t.name, " ".join(sorted(t.get("class") or [])))
+
+    # Sibling groups: elements under the same parent with the same tag+class.
+    groups = {}
+    for root in roots:
+        for parent in [root] + root.find_all(True):
+            kids = [k for k in parent.find_all(True, recursive=False)
+                    if k.name not in ("script", "style", "noscript", "br", "hr", "img", "svg")]
+            by = {}
+            for k in kids:
+                by.setdefault(sig(k), []).append(k)
+            for s, els in by.items():
+                if len(els) >= 2:
+                    groups.setdefault(s, []).extend(els)
+
+    best, best_score = None, 0
+    for s, els in groups.items():
+        if len(els) < _CARD_MIN:
+            continue
+        lens = [len(e.get_text(" ", strip=True)) for e in els]
+        if max(lens) > _CARD_MAX_TEXT:
+            continue
+        multi = [e for e in els if len(_card_lines(e, ignore_text)) >= 2]
+        # Most cards win; a card must hold at least a name and one more line.
+        if len(multi) < _CARD_MIN or len(multi) < len(els) * 0.6:
+            continue
+        score = len(multi) * 1000 + sum(lens) // max(1, len(els))
+        if score > best_score:
+            best, best_score = els, score
+    if not best:
+        return []
+
+    # Drop cards nested inside other chosen cards (defensive).
+    chosen = set(map(id, best))
+    best = [e for e in best if not any(id(p) in chosen for p in e.parents)]
+
+    blocks, seen = [], set()
+    for el in best:
+        text = " | ".join(_card_lines(el, ignore_text))
+        if len(text) < 3 or text in seen:
+            continue
+        seen.add(text)
+        blocks.append(text)
+
+    # Everything else on the page (banners, "revenue: …" notes) as leaf blocks.
+    for root in roots:
+        for el in root.find_all(BLOCK_TAGS):
+            if el.find(BLOCK_TAGS) or id(el) in chosen or any(id(p) in chosen for p in el.parents):
+                continue
+            text = _WS_RE.sub(" ", el.get_text(separator=" ", strip=True)).strip()
+            if (len(text) < 3 or _is_noise_block(text) or _CARD_UI_RE.match(text)
+                    or _CARD_LEFT_RE.match(text) or text.lower() in ignore_text or text in seen):
+                continue
+            seen.add(text)
+            blocks.append(text)
     return blocks
 
 
