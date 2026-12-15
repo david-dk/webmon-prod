@@ -688,7 +688,8 @@ def format_signature(cfg):
              json.dumps(cfg.get("block_selectors") or []),
              json.dumps(cfg.get("block_fields") or [])]
     if cfg.get("auto_cards"):
-        parts.append("auto_cards")   # appended only when on: other sites keep their signature
+        parts.append("auto_cards2")  # appended only when on: other sites keep their signature
+        # (2 = 2.7.4 counter stripping: changed block text, so re-baseline quietly once)
     return hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:12]
 
 
@@ -796,6 +797,30 @@ def segment_blocks(html, cfg):
 _CARD_UI_RE = re.compile(r"^(show|read|see|view)\s+(more|less|all)$", re.I)
 # "69h left", "2d 4h left", "3 days left": ticks every hour, never part of the entry
 _CARD_LEFT_RE = re.compile(r"^(\d+\s*(d|h|m|s|days?|hours?|hrs?|mins?|minutes?)\s*)+(left|remaining)$", re.I)
+# 2.7.4: older cards tick in other wordings too ("Published 26h ago", "-5h",
+# "overdue 3d 2h", "1,204 views", "0d 04:12:33"), which re-fired every card
+# whose clock crossed an hour as "updated". Any line holding such a counter
+# loses the numbers; if words like "Published" or "Overdue" are left they stay
+# (so countdown -> published still alerts), otherwise the line is dropped.
+_CARD_TICK_RE = re.compile(
+    r"(?<![$€£¥\w.,])[-+]?\d+(?:[.,]\d+)?\s*(?:(?-i:[dhmsw])|days?|hours?|hrs?|mins?|minutes?|secs?|seconds?|weeks?)\b"
+    r"|\b\d{1,3}:\d{2}(?::\d{2})?\b"
+    r"|\b\d+(?:[.,]\d+)*\s*[km]?\s*(?:views?|visits?|downloads?|clicks?)\b"
+    r"|\b(?:views?|visits?|downloads?)\s*:?\s*\d+(?:[.,]\d+)*\s*[km]?\b", re.I)
+_CARD_TICK_FILLER_RE = re.compile(
+    r"\b(?:left|ago|remaining|time|timer|countdown|in|until|since|views?|visits?|downloads?|clicks?|and)\b"
+    r"|[\W_]+", re.I)
+_CARD_TICK_MAX = 40    # a counter line is short; long lines are write-ups, left alone
+
+
+def _card_untick(line):
+    """Line without its ticking counters: "" (drop), the status words, or the line unchanged."""
+    if len(line) > _CARD_TICK_MAX or not _CARD_TICK_RE.search(line):
+        return line
+    rest = _CARD_TICK_RE.sub(" ", line)
+    if _CARD_TICK_FILLER_RE.sub("", rest) == "":
+        return ""
+    return _WS_RE.sub(" ", re.sub(r"[\s:.,\-+]+$", "", re.sub(r"\bago\b", "", rest, flags=re.I))).strip()
 _CARD_MIN = 3          # a layout must repeat at least this often to count as cards
 _CARD_MAX_TEXT = 4000  # bigger than this is a section, not a card
 
@@ -805,6 +830,8 @@ def _card_lines(el, ignore_text):
     for raw in el.get_text("\n", strip=True).split("\n"):
         line = _WS_RE.sub(" ", raw).strip()
         line = re.sub(r"^[>»›▸▶►\-–*•]+\s*", "", line).strip()   # "> TWPD LAW" -> "TWPD LAW"
+        if not (_CARD_UI_RE.match(line) or _CARD_LEFT_RE.match(line)):
+            line = _card_untick(line)
         if (len(line) < 2 or _is_noise_block(line) or _CARD_UI_RE.match(line)
                 or _CARD_LEFT_RE.match(line) or line.lower() in ignore_text):
             continue
@@ -867,6 +894,8 @@ def _auto_card_blocks(roots, ignore_text):
             if el.find(BLOCK_TAGS) or id(el) in chosen or any(id(p) in chosen for p in el.parents):
                 continue
             text = _WS_RE.sub(" ", el.get_text(separator=" ", strip=True)).strip()
+            if not (_CARD_UI_RE.match(text) or _CARD_LEFT_RE.match(text)):
+                text = _card_untick(text)
             if (len(text) < 3 or _is_noise_block(text) or _CARD_UI_RE.match(text)
                     or _CARD_LEFT_RE.match(text) or text.lower() in ignore_text or text in seen):
                 continue
@@ -1060,12 +1089,17 @@ def process_url(url, cfg, state, manual=False):
                         f"{floor}) - skipped this check"
                         + (" and kept the last good copy" if prev.get("hash") else ""))
         state[url] = {**prev, "last_checked": now, "status": "error"}
+        _safe(debug_record, cfg, scfg, url, "partial", old_html, html, note=f"{got} items, floor {floor}")
+        _safe(debug_event, cfg, url, "partial", items=got, floor=floor)
         return "error"
 
     # 1.2: extraction format changed since the stored baseline (API mode
     # switched on, a layout profile recognised, new selectors). Diffing across
     # formats would flag every line, so store a fresh baseline quietly.
     if prev.get("hash") and prev.get("fmt") != fmt:
+        _safe(debug_record, cfg, scfg, url, "baseline", old_html, html,
+              note=f"format {prev.get('fmt')} -> {fmt}; old blocks shown in the NEW format")
+        _safe(debug_event, cfg, url, "rebaseline", old_fmt=prev.get("fmt"), fmt=fmt, items=got)
         save_snapshot(url, html, scfg, do_screenshot=not rendered)
         state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline"}
         add_log("INFO", f"{label}: how this site is read has changed, so a fresh baseline "
@@ -1108,6 +1142,7 @@ def process_url(url, cfg, state, manual=False):
         if not diff["added"] and not diff["removed"]:
             save_snapshot(url, html, scfg, do_screenshot=False)
             add_log("INFO", f"No real change for {label} (only page furniture shifted) - not alerting")
+            _safe(debug_event, cfg, url, "furniture", blocks=len(new_blocks))
             state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "ok"}
             return "ok"
 
@@ -1124,6 +1159,9 @@ def process_url(url, cfg, state, manual=False):
                             f"skipped this check and kept the last good copy")
             state[url] = {**prev, "last_checked": now, "status": "error",
                           "last_error": f"Page only partly loaded ({len(new_blocks)} of ~{len(old_blocks)} items)"}
+            _safe(debug_record, cfg, scfg, url, "partial", old_html, html, old_blocks, new_blocks,
+                  note="collapse guard")
+            _safe(debug_event, cfg, url, "partial", blocks=len(new_blocks), had=len(old_blocks))
             if cfg.get("discord_partial_load_notices") and _dc_enabled(cfg):
                 _safe(dc_ops, cfg, f"🌫️ {label}: partial load skipped",
                       f"Only {len(new_blocks)} of ~{len(old_blocks)} items came through, so this check "
@@ -1205,6 +1243,11 @@ def process_url(url, cfg, state, manual=False):
         items = []
         if cfg.get("discord_smart_alerts", True):
             items = _safe(describe_change, old_html, html, scfg, diff, url, now) or []
+        rec = _safe(debug_record, cfg, scfg, url, "changed", old_html, html, old_blocks, new_blocks,
+                    diff, items)
+        _safe(debug_event, cfg, url, "changed", added=len(diff["added"]), removed=len(diff["removed"]),
+              items=[f'{it.get("type")}: {it.get("name")}' for it in items][:20],
+              record=os.path.basename(rec) if rec else None)
         state[url] = {
             **prev,   # 1.6: keep health / seizure bookkeeping across changes
             "hash": h, "fmt": fmt, "last_checked": now, "last_changed": now,
@@ -1233,6 +1276,7 @@ def process_url(url, cfg, state, manual=False):
 
     # No change
     add_log("INFO", f"No change: {label} (hash: {h[:12]}…)")
+    _safe(debug_event, cfg, url, "no_change")
     state[url] = {**prev, "last_checked": now, "status": "ok"}
     return "ok"
 
@@ -1407,6 +1451,7 @@ from webmon.discord_out import (
 from webmon.discord_channels import (
     refresh_discord_names,
 )  # noqa: E402
+from webmon.debuglog import debug_event, debug_record  # noqa: E402
 from webmon.records import (
     describe_change, flag, paged_out_blocks, save_boxes,
 )  # noqa: E402

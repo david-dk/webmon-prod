@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.7.4 (2026-12-15)
+
+- Fix: 2.7.3 sent "updated" alerts for older 2027 Dataleaks cards every time
+  their clock crossed an hour. Their timer reads like "Published 26h ago"
+  rather than "69h left", and 2.7.3 only removed the second form. Card lines
+  now lose any ticking counter (hours, days, clocks, view counts) and keep
+  the status word, so a countdown turning into "Published" still alerts as
+  data published. Money and sizes ("$633M", "15k files") are left alone.
+  The first check after updating re-baselines 2027 quietly once.
+- New: change capture for debugging. Every alert, quiet re-baseline and
+  skipped partial load keeps the page before and after, what the extractor
+  made of each, the diff and how the alert described it, in
+  ~/webmon_debug/<site>/ (last 20 per site). Every check adds a line to
+  ~/webmon_debug/events.jsonl. `python3 debug_bundle.py 2027` zips the newest
+  records for one site to send on. Off with "debug_capture": false.
+
 ## v2.7.3 (2026-12-15)
 
 - Fix: 2027 Dataleaks alerts had no company name. The name on each card is

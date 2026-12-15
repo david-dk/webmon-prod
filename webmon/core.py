@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.7.3"
+APP_VERSION = "2.7.4"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -74,6 +74,10 @@ DEFAULT_CONFIG = {
     "keyword_alerts_enabled": False,
     "keyword_chat_id": "",
     "keywords": [],
+    # 2.7.4: keep before/after copies of every alerting check in ~/webmon_debug
+    # (see webmon/debuglog.py). Bundle with: python3 debug_bundle.py <site>
+    "debug_capture": True,
+    "debug_capture_keep": 20,                  # records kept per site
     # dev 1.38: wake-me-up path. On a keyword match, POST the hit to a Home
     # Assistant webhook so an automation can turn lights on / blast a speaker.
     # URL looks like: http://homeassistant.local:8123/api/webhook/<webhook_id>
