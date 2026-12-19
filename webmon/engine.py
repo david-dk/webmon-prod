@@ -604,9 +604,39 @@ _VIEWS_RE = re.compile(
 _WS_RE = re.compile(r"\s+")
 
 
+# 2.7.5: a page's running total ("6 entries held · 1147.7 GB under seal",
+# "42 victims listed") changes whenever an entry is added or removed, and was
+# reported as a new victim. A number, a word for entries, an optional verb,
+# then optionally a total size. Old snapshots still holding such a line are
+# filtered in compute_change too, so no re-baseline is needed.
+_PAGE_TOTAL_RE = re.compile(
+    r"^\d[\d.,]*\s+(?:entries|entry|victims?|compan(?:y|ies)|posts?|leaks?|items?|results?|records?|"
+    r"targets?|listings?|organi[sz]ations?|publications?)"
+    r"(?:\s+(?:held|listed|total|in\s+total|found|shown|published|archived|available))?"
+    r"(?:\s*[·|,•]\s*[\d.,]+\s*[KMGT]i?B\b[^·|]{0,40})?$", re.I)
+
+
+# 2.7.5: a block that is only a countdown ("unlocks in 23:57:54",
+# "publishes in 2d 4h") ticks on every check, and a "recently unlocked A / B /
+# C" banner scrolls through old entries. Neither is an entry.
+_COUNTDOWN_BLOCK_RE = re.compile(
+    r"^(?:(?:unlocks?|unlocking|publish(?:es|ed|ing)?|leaks?|releases?|opens?|expires?|available|"
+    r"time\s+(?:left|remaining)|deadline|countdown)\s*(?:in|:)?\s*)?"
+    r"(?:\d+\s*(?:d|h|m|s|days?|hours?|hrs?|mins?|minutes?|secs?|seconds?)\s*)*"
+    r"(?:\d{1,2}:\d{2}(?::\d{2})?)?\s*(?:left|remaining)?$", re.I)
+_TICKER_RE = re.compile(r"^recently\s+(?:unlocked|published|added|leaked|released)\b", re.I)
+
+
+def _page_furniture(text):
+    t = text.strip()
+    return bool(_PAGE_TOTAL_RE.match(t) or _TICKER_RE.match(t)
+                or (re.search(r"\d", t) and _COUNTDOWN_BLOCK_RE.match(t)))
+
+
 def _is_noise_block(text):
     return bool(
-        _NOISE_RE.match(text)
+        _page_furniture(text)
+        or _NOISE_RE.match(text)
         or _REL_TIME_RE.search(text)
         or _CLOCK_RE.match(text)
         or _TIME_ONLY_RE.match(text)
@@ -929,6 +959,8 @@ def _clip(text):
 
 def compute_change(old_blocks, new_blocks):
     """Return {added, removed, truncated} comparing two block lists."""
+    old_blocks = [b for b in old_blocks if not _page_furniture(b)]
+    new_blocks = [b for b in new_blocks if not _page_furniture(b)]
     old_norm = {_normalize(b) for b in old_blocks}
     new_seen = {}
     for b in new_blocks:

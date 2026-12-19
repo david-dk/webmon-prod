@@ -34,10 +34,51 @@ _PUBLISHED_RE = re.compile(
 _PENDING_RE = re.compile(
     r"\b(?:will\s+be\s+(?:published|leaked|released)|pending|time\s+(?:remaining|left)|countdown|"
     r"until\s+publication|publication\s+deadline|deadline|publish(?:es|ing)?\s+in|leaks?\s+in)\b", re.I)
+# 2.7.5: a company description, not a company ("A trade association.",
+# "Provider of insurance services", "Specializes in ...").
+_DESCRIPTOR_RE = re.compile(
+    r"^(?:(?:a|an)\s+(?-i:[a-z])|provider\s+of\b|speciali[sz](?:es|ing)\s+in\b|"
+    r"leading\s+(?-i:[a-z])|manufacturer\s+of\b|supplier\s+of\b)", re.I)
+_SUFFIX_WORDS = {"co", "co.", "ltd", "ltd.", "limited", "inc", "inc.", "llp", "llc", "group", "pty", "plc",
+                 "gmbh", "ag", "sa", "corp", "corp.", "partners", "associates"}
+
+
+def _sentence_like(s):
+    """A write-up line, not a name: long, many words, or a full sentence."""
+    return len(s) > 60 or len(s.split()) >= 8 or s.rstrip().endswith(".")
+
+
+def _name_from_domain(text, domain):
+    """2.7.5: "Tailored Management's exposed archive ..." + tailoredmanagement.com
+    -> "Tailored Management". The words of the sentence that spell the domain's
+    name, or None."""
+    stem = _alnum(re.sub(r"^www\.", "", domain).split(".")[0])
+    words = re.findall(r"[^\s,;:()]+", text)
+    if len(stem) >= 3:
+        for i in range(len(words)):
+            for j in range(i + 1, min(i + 7, len(words) + 1)):
+                chunk = words[i:j]
+                last = re.sub(r"[’']s$", "", chunk[-1])
+                cand = " ".join(chunk[:-1] + [last]).strip(" .")
+                a = _alnum(cand)
+                if a == stem:
+                    k = j                     # "Farrer" + "& Co" -> "Farrer & Co"
+                    while k < len(words) and k < j + 3 and (words[k] in ("&", "and") or
+                                                            re.sub(r"[’']s$", "", words[k]).lower() in _SUFFIX_WORDS):
+                        k += 1
+                    if k > j and words[k - 1] not in ("&", "and"):
+                        cand = " ".join(words[i:k - 1] + [re.sub(r"[’']s$", "", words[k - 1])]).strip(" .")
+                    return cand
+                if len(a) > len(stem):
+                    break
+    return None
+
+
+_ENTRY_NO_RE = re.compile(r"^(?:n[º°o]\.?|no\.|№|#|entry|folio)\s*\d+$", re.I)
 _LABELISH_RE = re.compile(
     r"^(?:views?|visits?|size|data|status|country|industry|sector|revenue|employees|website|site|date|added|"
     r"published|updated|deadline|time\s+(?:remaining|left)|files?|description|more|read\s+more|details?|proof|"
-    r"publication\s+deadline)\b\s*:?", re.I)
+    r"publication\s+deadline|stolen|leaked|exfiltrated|data\s+analysis|unlocks?)\b\s*:?", re.I)
 CC_NAMES = {
     "australia": "AU", "new zealand": "NZ", "united states": "US", "usa": "US", "canada": "CA",
     "united kingdom": "GB", "england": "GB", "germany": "DE", "france": "FR", "italy": "IT", "spain": "ES",
@@ -220,19 +261,29 @@ def record_facts(lines, site_url="", seen_epoch=None):
             continue
         if parse_deadline(c) and len(re.sub(r"[\d\-/.: ]|utc|gmt", "", c.lower())) < 4:
             continue        # a bare date
+        if _ENTRY_NO_RE.match(c):
+            continue        # 2.7.5: "Nº 0008", "#12", "No. 3": the site's own entry number
         name = c
         break
     if not name:
         name = domain or clean_label(lines[0] if lines else "")
+    elif domain and len(name.split()) >= 4:
+        # 2.7.5: a write-up picked as the name: the company named in it, else the domain
+        found = _name_from_domain(name, domain)
+        if found:
+            name = found
+        elif _sentence_like(name):
+            name = domain
     # "Theta Pty Ltd - theta.com.au - 1TB": the name is the first part that isn't
     # a website or a size (only splits on spaced separators, so "Coca-Cola" stays).
-    parts = [p.strip() for p in re.split(r"\s+[-–|·,]\s+|\s*[·|]\s*", name) if p and p.strip()]
+    parts = [p.strip() for p in re.split(r"\s+[-–—|·,]\s+|\s*[·|]\s*", name) if p and p.strip()]
     if len(parts) > 1:
         keep = [p for p in parts
                 if not (domain and domain in p.lower()) and not _DOMAIN_RE.fullmatch(p)
                 and not _SIZE_RE.fullmatch(p) and len(_alnum(p)) >= 2]
         if keep:
             name = keep[0]
+    name = re.sub(r"^www\.(?=[\w-]+\.)", "", name, flags=re.I)   # 2.7.5: "www.issep.be" -> "issep.be"
     name = _trim(re.sub(r"\s*[|·]\s*$", "", name), 120)
 
     used = {name}
@@ -317,6 +368,8 @@ def describe_change(old_raw, new_raw, cfg, diff, site_url, seen_iso=None):
             items.append({"type": "removed", **f})
 
     items.sort(key=lambda it: ITEM_ORDER.index(it["type"]))
+    # 2.7.5: a company description split off from its card is not a victim
+    items = [it for it in items if it.get("domain") or it.get("size") or not _DESCRIPTOR_RE.match(it.get("name") or "")]
     return items[:40]
 
 
@@ -360,20 +413,30 @@ def paged_out_blocks(old_raw, new_raw, cfg, diff, site_url=""):
 
 
 def change_headline(site, items):
-    """The first line of the message: what your phone's notification shows."""
+    """The first line of the message: what your phone's notification shows.
+
+    2.7.5: the type of alert first, then up to three company names, nothing
+    else ("🗑️ Removed · Acme Logistics", "🆕 2 new, 1 removed · A, B, C").
+    Sizes, flags and pictures stay in the cards. site=None leaves the site out
+    (the channel or thread name already says it)."""
     counts = {}
     for it in items:
         counts[it["type"]] = counts.get(it["type"], 0) + 1
-    words = {"new": "new", "published": "data published", "deadline_moved": "deadline moved",
+    words = {"new": "new", "published": "published", "deadline_moved": "deadline moved",
              "updated": "updated", "removed": "removed"}
-    parts = [f"{counts[t]} {words[t]}" for t in ITEM_ORDER if t in counts]
-    who = []
-    for it in items[:3]:
-        bits = [b for b in (flag(it.get("country")), it.get("size")) if b]
-        who.append(f"{_md(_trim(it['name'], 50))}" + (f" ({', '.join(bits)})" if bits else ""))
-    more = f" +{len(items) - 3}" if len(items) > 3 else ""
+    kinds = [t for t in ITEM_ORDER if t in counts]
+    if not kinds:
+        return f"🔔 **{_md(site)}** · Changed" if site else "🔔 Changed"
+    if len(kinds) == 1:
+        what = words[kinds[0]].capitalize()
+    else:
+        what = ", ".join(f"{counts[t]} {words[t]}" for t in kinds)
+        what = what[0].upper() + what[1:]
+    names = [_md(_trim(it["name"], 50)) for it in items[:3]]
+    more = f" +{len(items) - 3} more" if len(items) > 3 else ""
     emoji = ITEM_STYLE[items[0]["type"]][0] if items else "🔔"
-    return _trim(f"{emoji} **{_md(site)}**: {' · '.join(parts)} · {', '.join(who)}{more}", 400)
+    lead = f"{emoji} **{_md(site)}** · " if site else f"{emoji} "
+    return _trim(f"{lead}{what} · {', '.join(names)}{more}", 400)
 
 
 # ── Screenshot crops ──

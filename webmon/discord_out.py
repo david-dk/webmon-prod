@@ -162,7 +162,7 @@ def phone_ready(cfg, kind, payload):
         return p
     if p.get("content"):
         p["content"] = _trim(push_text(p["content"]), 2000)
-    elif kind in DC_LOUD_KINDS and p.get("embeds"):
+    elif kind in DC_LOUD_KINDS and p.get("embeds") and not int(p.get("flags") or 0) & DC_SILENT:
         title = push_text((p["embeds"][0] or {}).get("title"))
         if title:
             p["content"] = _trim(title, 200)
@@ -474,7 +474,15 @@ def dc_notify_change(cfg, url, diff, entry=None, test=False):
     tkey, tname = ("test", "🧪 Tests") if test else _site_thread(cfg, url)
     comps = _alert_buttons(cfg, url, diff.get("added") or [], entry.get("last_changed"))
 
+    pics = []
+    if cfg.get("discord_images_below", True) and files:
+        # 2.7.5: picture in a silent message under the alert (see dc_notify_items)
+        pics, files = files, []
+        for e in embeds:
+            e.pop("image", None)
     msg, err = dc_send(cfg, "site", payload, files + txt, tkey, tname, components=comps)
+    if msg is not None and pics:
+        _safe(dc_send, cfg, "site", _images_below_payload([], pics, {}, ref), pics, tkey, tname)
     if msg is None and err and err.startswith("HTTP 413"):
         # Upload too big for this server: drop the images, keep the text.
         for e in embeds:
@@ -493,6 +501,7 @@ def dc_notify_items(cfg, url, diff, entry, test=False):
     """2.0: one card per victim, with facts, a change type and its own crop."""
     items = entry["last_items"]
     files, crop_refs = [], {}
+    below = cfg.get("discord_images_below", True)
     if cfg.get("discord_screenshots", True):
         for i, it in enumerate(items[:DC_MAX_CARDS - 1]):
             if it["type"] == "removed":
@@ -520,15 +529,20 @@ def dc_notify_items(cfg, url, diff, entry, test=False):
                 elif err:
                     break
     embeds, overflow = build_item_embeds(cfg, url, items, entry.get("last_changed"), entry.get("history"),
-                                         enrich, crop_refs, test)
-    if not crop_refs:
-        ref = next((f"attachment://{n}" for n, _, _ in files if n.startswith(("preview", "screenshot"))), None)
-        if ref:
-            embeds[0]["image"] = {"url": ref}
+                                         enrich, {} if below else crop_refs, test)
+    shot_ref = next((f"attachment://{n}" for n, _, _ in files if n.startswith(("preview", "screenshot"))), None)
+    if not crop_refs and shot_ref and not below:
+        embeds[0]["image"] = {"url": shot_ref}
+    # 2.7.5: pictures go in a second, silent message under the alert, so the
+    # phone notification is text only (Android shows an attached picture).
+    pics = files if below else []
+    if below:
+        files = []
     if overflow or diff.get("truncated"):
         full_txt = "\n".join([f"+ {b}" for b in diff.get("added") or []] + [f"- {b}" for b in diff.get("removed") or []])
         files.append(("changes.txt", full_txt.encode("utf-8"), "text/plain"))
-    content = ("🧪 " if test else "") + change_headline(nickname_for(cfg, url), items)
+    site = None if (_dc_is_forum(cfg, _dc_hook(cfg, "site")) and not test) else nickname_for(cfg, url)
+    content = ("🧪 " if test else "") + change_headline(site, items)
     payload = {"content": content, "embeds": embeds}
     tkey, tname = ("test", "🧪 Tests") if test else _site_thread(cfg, url)
     trackable = [it for it in items if it["type"] != "removed"][:DC_MAX_CARDS]
@@ -540,11 +554,34 @@ def dc_notify_items(cfg, url, diff, entry, test=False):
             e.pop("image", None)
         files = [f for f in files if f[0] == "changes.txt"]
         msg, err = dc_send(cfg, "site", payload, files, tkey, tname, components=comps)
+    below_payload = _images_below_payload(items, pics, crop_refs, shot_ref) if pics else None
+    if msg is not None and below_payload:
+        _safe(dc_send, cfg, "site", below_payload, pics, tkey, tname)
     if not test and cfg.get("discord_group_channels"):
-        gmsg, gerr = _safe(dc_send_group_copy, cfg, url, payload, files, comps) or (None, "error")
+        gpayload = {**payload, "content": ("🧪 " if test else "") + change_headline(None, items)}
+        gmsg, gerr = _safe(dc_send_group_copy, cfg, url, gpayload, files, comps) or (None, "error")
         if gmsg is None and gerr not in ("off",):
             add_log("WARN", f"Group channel copy not sent: {gerr}")
+        elif gmsg is not None and below_payload:
+            _safe(dc_send_group_copy, cfg, url, below_payload, pics, None)
     return msg is not None, (err or "sent")
+
+
+def _images_below_payload(items, files, crop_refs, shot_ref):
+    """2.7.5: the silent message that carries an alert's pictures, one per victim
+    crop (titled with the name), else the page preview. The full-page PNG rides
+    along as a plain attachment."""
+    embeds = []
+    for i, ref in sorted(crop_refs.items()):
+        if i < len(items):
+            emoji = ITEM_STYLE.get(items[i]["type"], ("🔔",))[0]
+            embeds.append({"title": _trim(f"{emoji} {items[i]['name']}", 250), "image": {"url": ref},
+                           "color": DC_GREY})
+    if not embeds and shot_ref:
+        embeds.append({"title": "Screenshot", "image": {"url": shot_ref}, "color": DC_GREY})
+    if not embeds and not files:
+        return None
+    return {"embeds": embeds[:10], "flags": DC_SILENT, "allowed_mentions": {"parse": []}}
 
 
 def _alert_buttons(cfg, url, new_blocks, seen_iso=None, labels=None):
@@ -1108,7 +1145,7 @@ from webmon.discord_channels import (
     dc_send_group_copy, refresh_discord_names,
 )  # noqa: E402
 from webmon.records import (
-    build_item_embeds, change_headline, crop_for,
+    ITEM_STYLE, build_item_embeds, change_headline, crop_for,
 )  # noqa: E402
 from webmon.discord_bot import (
     _bot,

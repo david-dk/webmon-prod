@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.7.5 (2026-12-19)
+
+Cleaner phone notifications and right company names, checked against the
+last 20 real alerts from every site (debug bundle of 19 Dec).
+
+- The notification line is now the alert type, then up to three company
+  names: "🗑️ Removed · Farrer & Co", "🆕 2 new, 2 removed · Hallcon, Paycheck
+  Advance, The Schiettinger +1 more". No sizes or flags (they stay in the
+  cards). The site name is left out in forum threads and group channels,
+  where the channel already says it.
+- Pictures go in a second, silent message under the alert, so the phone shows
+  text only. Setting `discord_images_below` (default on).
+- The Cabal: the page's running total ("6 entries held · 1147.7 GB under
+  seal") was alerted as a new victim, and "Nº 0008" was used as the name.
+  Totals are ignored and entry numbers skipped: "🆕 New · USPS".
+- 2027 Dataleaks: names came from the write-up ("Tailored Management's exposed
+  archive contains…"); now the company named in it ("Tailored Management"),
+  matched against the domain. Its "recently unlocked A / B / C" banner is
+  ignored.
+- INC: a long statement used as the name now falls back to the domain;
+  "www." is dropped.
+- Countdown blocks ("unlocks in 23:57:54") no longer send a daily "Updated";
+  "Stolen: 840Gb …" is a label, not a name.
+- Genesis: a company description split off its card ("Provider of insurance
+  and financial services") is no longer a victim of its own.
+- Old snapshots that still hold totals or countdowns are filtered when
+  compared, so no quiet re-baseline is needed.
+- New tests/feature_test_names.py (19 checks).
+
 ## v2.7.4 (2026-12-15)
 
 - Fix: 2.7.3 sent "updated" alerts for older 2027 Dataleaks cards every time

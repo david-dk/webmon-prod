@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.7.4"
+APP_VERSION = "2.7.5"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -120,6 +120,7 @@ DEFAULT_CONFIG = {
     "discord_screenshots": True,          # cropped preview in the alert embed
     "discord_attach_full_screenshot": True,
     "discord_victim_cards": True,         # one card per new entry
+    "discord_images_below": True,         # 2.7.5: pictures in a silent message under the alert
     "discord_smart_alerts": True,         # 2.0: one card per victim, facts, change types, cropped screenshots
     "discord_alert_removals": True,       # alert when entries only disappear
     "discord_health_alerts": True,        # site down / recovered

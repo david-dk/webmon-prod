@@ -242,6 +242,14 @@ On the phone, per channel (long-press the channel › Notifications): `#keyword-
 on **All messages**, leak alerts on **All messages** or **Only @mentions**, and
 the rest can stay as they are, since they no longer push.
 
+## Notification line and pictures (2.7.5)
+
+The line your phone shows is the type of alert, then up to three company
+names, e.g. `🗑️ Removed · Farrer & Co` or `🆕 2 new, 1 removed · A, B, C`. The
+screenshot and victim crops follow in a second, silent message right under the
+alert, so the notification has no picture. To put pictures back inside the
+alert, set `"discord_images_below": false` in the config file.
+
 ## What each alert looks like
 
 - **Change alert** (green, or amber for removals only): nickname, `+N new · -N removed`, a diff block, the URL, when the previous change was, and a screenshot preview. The full-page PNG is attached when it fits. Each new victim gets its own card (up to 9). Cards that contain a watched keyword are red. Long diffs come with a `changes.txt` attachment.
