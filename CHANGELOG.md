@@ -1,5 +1,22 @@
 # Changelog
 
+## v2.7.6 (2026-12-20)
+
+- Telegram alerts tidied. The first line (the notification) is the site, the
+  type of alert and the names: "🆕 The Cabal · New · USPS". Under it, each
+  victim in bold with one short detail line, and the address last. No
+  "Change detected", no timestamp. The text comes first and the screenshot
+  follows silently, so one change is one ping (`telegram_screenshots`).
+  Messages are built under Telegram's length limit line by line, so long
+  alerts no longer get HTML cut in half.
+- Two addresses for one group (onion + clearnet, or mirrors added from
+  ransomware.live): the group's Discord channel shows 🔴 only when every
+  address is down, 🟡 when some are, else 🟢. Each address still has its own
+  row and up/down strip.
+- The same victim showing up on a second address of the group within 72 hours
+  is not alerted again (`mirror_dedupe`); the log says when one is held back.
+- New tests/feature_test_mirrors.py (7 checks).
+
 ## v2.7.5 (2026-12-19)
 
 Cleaner phone notifications and right company names, checked against the

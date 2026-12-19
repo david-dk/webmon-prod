@@ -47,7 +47,7 @@ def _png_dimensions(path):
         return None
 
 
-def _tg_upload(cfg, method, field, caption, path):
+def _tg_upload(cfg, method, field, caption, path, silent=False):
     """POST an image file to a Telegram method (sendPhoto or sendDocument)."""
     token = cfg["telegram_bot_token"]
     chat_id = cfg["telegram_chat_id"]
@@ -56,7 +56,8 @@ def _tg_upload(cfg, method, field, caption, path):
         with open(path, "rb") as fh:
             r = requests.post(
                 api_url,
-                data={"chat_id": chat_id, "caption": caption[:1024], "parse_mode": "HTML"},
+                data={"chat_id": chat_id, "caption": caption[:1024], "parse_mode": "HTML",
+                      **({"disable_notification": "true"} if silent else {})},
                 files={field: ("screenshot.png", fh, "image/png")},
                 timeout=60,
             )
@@ -68,7 +69,7 @@ def _tg_upload(cfg, method, field, caption, path):
         return False, str(e)
 
 
-def send_telegram_photo(cfg, caption, url):
+def send_telegram_photo(cfg, caption, url, silent=False):
     """Send the screenshot to Telegram. Very tall or very wide screenshots
     (full-page leak-site captures) exceed Telegram's sendPhoto limits
     (width + height must be < 10000, aspect ratio < ~20:1), which returns
@@ -93,69 +94,73 @@ def send_telegram_photo(cfg, caption, url):
             as_photo = False
 
     if as_photo:
-        ok, detail = _tg_upload(cfg, "sendPhoto", "photo", caption, path)
+        ok, detail = _tg_upload(cfg, "sendPhoto", "photo", caption, path, silent)
         if ok:
             return True, "Photo sent"
         # If Telegram rejected the dimensions, fall through and retry as a
         # document. For any other error we also try a document as a last resort.
 
-    ok, detail = _tg_upload(cfg, "sendDocument", "document", caption, path)
+    ok, detail = _tg_upload(cfg, "sendDocument", "document", caption, path, silent)
     if ok:
         return True, "Document sent (screenshot too large for photo)"
     return False, detail
 
 
+def _tg_fit(lines, limit=3800):
+    """Join whole lines up to Telegram's limit, so no HTML tag is cut in half."""
+    out, size = [], 0
+    for n, ln in enumerate(lines):
+        if size + len(ln) + 1 > limit:
+            out.append(f"<i>…and {len(lines) - n} more lines</i>")
+            break
+        out.append(ln)
+        size += len(ln) + 1
+    return "\n".join(out).rstrip()
+
+
 def _tg_items(diff, items):
-    """2.6.4: the change told victim by victim, so a line that vanished from
-    under a company (a deadline, a size) is shown with the company's name
-    instead of on its own. Returns (lines, blocks it covered)."""
+    """Each victim as a bold name with one short detail line under it.
+    Returns (lines, blocks it covered)."""
     out, covered = [], set()
     for it in sorted(items, key=lambda x: ITEM_ORDER.index(x["type"]) if x.get("type") in ITEM_ORDER else 99):
         emoji, label, _ = ITEM_STYLE.get(it.get("type"), ("🔔", "Changed", None))
-        out.append(f"{emoji} <b>{_tg_escape(label)}: {_tg_escape(it.get('name') or '?')}</b>")
-        rest = [x for x in (it.get("lines") or []) if x != it.get("name")]
+        out.append(f"{emoji} <b>{_tg_escape(it.get('name') or '?')}</b> <i>{_tg_escape(label.lower())}</i>")
         covered.update(it.get("lines") or [])
         if it.get("type") == "updated":
-            detail = ([f"+ {x}" for x in it.get("plus") or []] + [f"- {x}" for x in it.get("minus") or []])
             covered.update(it.get("plus") or [])
             covered.update(it.get("minus") or [])
+            for x in (it.get("plus") or [])[:3]:
+                out.append("    + " + _tg_escape(x[:150]))
+            for x in (it.get("minus") or [])[:3]:
+                out.append("    − " + _tg_escape(x[:150]))
         else:
-            detail = rest
-        for x in detail[:8]:
-            out.append("    " + _tg_escape(x))
-        out.append("")
-    # Anything the victim view didn't place (page text that isn't an entry)
+            rest = [x for x in (it.get("lines") or []) if x != it.get("name")]
+            if rest:
+                out.append("    " + _tg_escape(" · ".join(rest)[:180]))
     other = ([f"+ {b}" for b in diff.get("added") or [] if b not in covered]
-             + [f"- {b}" for b in diff.get("removed") or [] if b not in covered])
+             + [f"− {b}" for b in diff.get("removed") or [] if b not in covered])
     if other:
-        out.append("<b>Other changes:</b>")
-        out += [_tg_escape(x) for x in other]
+        out += ["", "<b>Other changes</b>"] + [_tg_escape(x[:200]) for x in other[:10]]
     return out
 
 
 def format_diff_for_telegram(name, url, diff, items=None):
-    """Build a readable, escaped, length-capped change message."""
-    lines = [f"🔔 <b>Change detected: {_tg_escape(name)}</b>", f"URL: {_tg_escape(url)}",
-             f"Time: {datetime.now().isoformat(timespec='seconds')}", ""]
+    """2.7.6: tidy Telegram alert. The first line (the notification) is the
+    site, the type of alert and the names; then one short block per victim;
+    the address last. No timestamp (Telegram shows the time)."""
     if items:
-        lines += _tg_items(diff, items)
-        if diff.get("truncated"):
-            lines += ["", "(change list truncated)"]
-        return "\n".join(lines).rstrip()[:3900]
-    if diff["added"]:
-        lines.append("<b>New content:</b>")
-        for b in diff["added"]:
-            lines.append("+ " + _tg_escape(b))
-        lines.append("")
-    if diff["removed"]:
-        lines.append("<b>Removed:</b>")
-        for b in diff["removed"]:
-            lines.append("- " + _tg_escape(b))
-    if diff["truncated"]:
-        lines.append("")
-        lines.append("(change list truncated)")
-    msg = "\n".join(lines)
-    return msg[:3900]
+        head = _tg_escape(push_text(change_headline(name, items)))
+        lines = [head, ""] + _tg_items(diff, items)
+    else:
+        n_add, n_rem = len(diff.get("added") or []), len(diff.get("removed") or [])
+        what = ", ".join(x for x in (f"{n_add} added" if n_add else "", f"{n_rem} removed" if n_rem else "") if x)
+        lines = [f"🔔 {_tg_escape(name)} · {what or 'changed'}", ""]
+        lines += ["+ " + _tg_escape(b[:200]) for b in diff.get("added") or []]
+        lines += ["− " + _tg_escape(b[:200]) for b in diff.get("removed") or []]
+    if diff.get("truncated"):
+        lines.append("<i>(more changes than shown)</i>")
+    lines += ["", f"🔗 {_tg_escape(url)}"]
+    return _tg_fit(lines)
 
 
 def match_keywords(blocks, keywords):
@@ -263,12 +268,12 @@ def notify_ha_webhook(cfg, url, hits, test=False, reason="keyword_match", diff=N
 def notify_change(cfg, url, diff, items=None):
     """Send screenshot + named change text to Telegram. items (2.6.4): the
     victim-by-victim view from describe_change, so lines come with names."""
+    # 2.7.6: the text first (that's the notification), then the screenshot
+    # silently under it, so one change makes one ping.
     name = nickname_for(cfg, url)
-    caption = f"🔔 <b>Change detected: {_tg_escape(name)}</b>\nURL: {_tg_escape(url)}"
-    ok, detail = send_telegram_photo(cfg, caption, url)
-    # Send the change details as a follow-up text message (handles long diffs)
-    if diff["added"] or diff["removed"]:
-        send_telegram(cfg, format_diff_for_telegram(name, url, diff, items))
+    ok, detail = send_telegram(cfg, format_diff_for_telegram(name, url, diff, items))
+    if cfg.get("telegram_screenshots", True):
+        _, pdetail = send_telegram_photo(cfg, f"📷 {_tg_escape(name)}", url, silent=True)
     return ok, detail
 
 
@@ -279,4 +284,5 @@ def notify_change(cfg, url, diff, items=None):
 from webmon.core import (
     nickname_for, SNAPSHOT_DIR, url_to_filename,
 )  # noqa: E402
-from webmon.records import ITEM_ORDER, ITEM_STYLE  # noqa: E402
+from webmon.records import ITEM_ORDER, ITEM_STYLE, change_headline  # noqa: E402
+from webmon.discord_out import push_text  # noqa: E402

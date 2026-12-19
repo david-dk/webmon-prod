@@ -11,7 +11,7 @@ import re
 import shutil
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import unquote, urlparse
 
 import requests
@@ -1275,6 +1275,11 @@ def process_url(url, cfg, state, manual=False):
         items = []
         if cfg.get("discord_smart_alerts", True):
             items = _safe(describe_change, old_html, html, scfg, diff, url, now) or []
+        # 2.7.6: the same victim on a second address of the same group (a mirror,
+        # a clearnet copy) was already alerted; don't alert it twice.
+        mirror_dupes = []
+        if items and cfg.get("mirror_dedupe", True):
+            items, mirror_dupes = _split_mirror_dupes(cfg, url, items, state, now)
         rec = _safe(debug_record, cfg, scfg, url, "changed", old_html, html, old_blocks, new_blocks,
                     diff, items)
         _safe(debug_event, cfg, url, "changed", added=len(diff["added"]), removed=len(diff["removed"]),
@@ -1287,7 +1292,12 @@ def process_url(url, cfg, state, manual=False):
             "keywords_fired": fired, "keyword_log": klog,
             "checks": prev.get("checks", []),
             "last_items": items,
+            "alerted": _alerted_keys(prev, items + mirror_dupes, now),
         }
+        if mirror_dupes and not items:
+            add_log("INFO", f"Not alerted: {label} — already alerted from another address in its group "
+                            f"({', '.join(it['name'] for it in mirror_dupes[:3])})")
+            return "changed"
         ok, detail = notify_change(cfg, url, diff, items)
         if ok:
             add_log("INFO", "Telegram notification + screenshot sent")
@@ -1311,6 +1321,45 @@ def process_url(url, cfg, state, manual=False):
     _safe(debug_event, cfg, url, "no_change")
     state[url] = {**prev, "last_checked": now, "status": "ok"}
     return "ok"
+
+
+MIRROR_WINDOW_HOURS = 72
+
+
+def _item_key(it):
+    return f'{it.get("type")}:{_alnum_key(it.get("name"))}'
+
+
+def _alnum_key(s):
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def _alerted_keys(prev, items, now):
+    """2.7.6: recent alerted victims for this address, [key, time], newest first."""
+    keys = [[_item_key(it), now] for it in items]
+    return (keys + list(prev.get("alerted") or []))[:200]
+
+
+def _split_mirror_dupes(cfg, url, items, state, now):
+    """Split items into (new to the group, already alerted from another address
+    in the same group within MIRROR_WINDOW_HOURS). Groups come from the site's
+    group setting, so mirrors added from ransomware.live count too."""
+    group = site_group(cfg, url).strip().lower()
+    try:
+        cutoff = (datetime.fromisoformat(now) - timedelta(hours=MIRROR_WINDOW_HOURS)).isoformat(timespec="seconds")
+    except ValueError:
+        return items, []
+    seen = set()
+    for u in cfg.get("urls", []):
+        if u == url or site_group(cfg, u).strip().lower() != group:
+            continue
+        for key, ts in (state.get(u) or {}).get("alerted") or []:
+            if ts >= cutoff:
+                seen.add(key)
+    if not seen:
+        return items, []
+    fresh = [it for it in items if _item_key(it) not in seen]
+    return fresh, [it for it in items if _item_key(it) in seen]
 
 
 def record_check(state, url, up):
@@ -1481,7 +1530,7 @@ from webmon.discord_out import (
     record_check_result, watch_tor,
 )  # noqa: E402
 from webmon.discord_channels import (
-    refresh_discord_names,
+    refresh_discord_names, site_group,
 )  # noqa: E402
 from webmon.debuglog import debug_event, debug_record  # noqa: E402
 from webmon.records import (
