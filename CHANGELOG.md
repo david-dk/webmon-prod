@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.7.8 (2026-12-22)
+
+- 2027 Dataleaks onion address: card mode is now on, as it already was for
+  the clearnet address. Alerts named new victims by their write-up ("14,861
+  files expose students…"); they now use the card heading ("uq.edu.au",
+  "Tonkin", "Windcave"). Checked against the three onion changes of 22 Dec.
+  Turning it on re-baselines that site once, quietly.
+
 ## v2.7.7 (2026-12-22)
 
 - Debug bundle from the dashboard: a "› Debug bundle" card under Check

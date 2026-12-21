@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.7.7"
+APP_VERSION = "2.7.8"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -251,6 +251,14 @@ DEFAULT_CONFIG = {
         # The "69h left" timer and "SHOW MORE" are dropped from each card.
         # Switching it on re-baselines quietly (format_signature), no flood.
         "http://2027-dataleaks.at/": {
+            "auto_cards": True,
+        },
+        # 2.7.8: the onion copy has the same cards. Without card mode the heading
+        # link (uq.edu.au) was dropped and alerts named victims by their write-up.
+        "http://io5eso7g5lblpq5jq5qyfsqvt45s7t3hsvw2k3wj7rm6ftekn6fadgqd.onion": {
+            "auto_cards": True,
+        },
+        "http://io5eso7g5lblpq5jq5qyfsqvt45s7t3hsvw2k3wj7rm6ftekn6fadgqd.onion/": {
             "auto_cards": True,
         },
         # Qilin: server-rendered PHP (Yii), names present in initial HTML, so no
