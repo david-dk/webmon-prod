@@ -557,6 +557,27 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                 <button class="btn btn-blue btn-sm" onclick="checkNow()" style="width:100%;">⟳ CHECK NOW</button>
             </div>
         </div>
+
+        <div class="card">
+            <div class="card-header"><span class="card-title">› Debug bundle</span></div>
+            <div class="card-body">
+                <div class="form-group">
+                    <label class="form-label" for="dbgSite">Site</label>
+                    <select id="dbgSite" class="form-select"><option value="">All sites</option></select>
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="dbgLast">Recent changes per site</label>
+                    <select id="dbgLast" class="form-select">
+                        <option value="1">Last 1</option>
+                        <option value="3" selected>Last 3</option>
+                        <option value="5">Last 5</option>
+                        <option value="10">Last 10</option>
+                    </select>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="dbgBtn" onclick="downloadDebugBundle()" style="width:100%;">🐞 Download debug bundle</button>
+                <div class="form-hint">A zip of the pages before and after each recent change, for fixing wrong names or alerts. Holds no passwords or tokens.</div>
+            </div>
+        </div>
             </div>
             <div class="set-pane" data-pane="telegram">
         <!-- Telegram Card -->
@@ -974,6 +995,57 @@ function escHtml(s) {
 }
 
 function nick(url) { return CFG.nicknames[url] || ''; }
+
+// 2.7.7: debug bundle download (no SSH needed)
+function fillDebugSites() {
+    const sel = document.getElementById('dbgSite');
+    if (!sel) return;
+    const keep = sel.value;
+    const urls = (CFG.urls || []).slice().sort((a, b) => (nick(a) || a).localeCompare(nick(b) || b));
+    sel.innerHTML = '';
+    const all = document.createElement('option');
+    all.value = ''; all.textContent = 'All sites';
+    sel.appendChild(all);
+    for (const u of urls) {
+        const o = document.createElement('option');
+        o.value = u;
+        o.textContent = (nick(u) ? nick(u) + ' — ' : '') + u.replace(/^https?:\/\//, '').slice(0, 40);
+        sel.appendChild(o);
+    }
+    sel.value = keep;
+}
+
+async function downloadDebugBundle() {
+    const btn = document.getElementById('dbgBtn');
+    const url = document.getElementById('dbgSite').value;
+    const last = document.getElementById('dbgLast').value;
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = '⏳ Building…';
+    try {
+        const r = await fetch('/api/debug/bundle?url=' + encodeURIComponent(url) + '&last=' + last);
+        if (!r.ok) {
+            let err = 'HTTP ' + r.status;
+            try { err = (await r.json()).error || err; } catch (e) {}
+            toast('Debug bundle: ' + err, 'error');
+            return;
+        }
+        const name = ((r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)"?/) || [])[1] || 'webmon_debug.zip';
+        const blob = await r.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+        toast('Downloaded ' + name);
+    } catch (e) {
+        toast('Debug bundle failed: ' + e, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+    }
+}
 function isPaused(url) { return (CFG.paused_urls || []).includes(url); }
 function siteCfg(url) { return (CFG.sites || {})[url] || {}; }
 function isPriority(url) { return !!siteCfg(url).priority; }
@@ -1036,6 +1108,7 @@ function uptimeHtml(s) {
 }
 
 function renderUrls() {
+    fillDebugSites();
     if (DRAGGING) return;   // don't rebuild the list under the user's mouse
     const urls = CFG.urls || [];
     const list = document.getElementById('urlList');

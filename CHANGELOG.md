@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.7.7 (2026-12-22)
+
+- Debug bundle from the dashboard: a "› Debug bundle" card under Check
+  Frequency. Pick a site (or all) and how many recent changes, and the zip
+  downloads in the browser. No SSH needed. GET /api/debug/bundle?url=&last=.
+  The zip holds page snapshots and change records, no passwords or tokens.
+- Telegram: "Other changes" no longer repeats victims already listed above it
+  when their write-up was long (clipped in one place, not the other).
+
 ## v2.7.6 (2026-12-20)
 
 - Telegram alerts tidied. The first line (the notification) is the site, the

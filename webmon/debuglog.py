@@ -28,6 +28,7 @@ site whose URL contains "2027", plus that site's recent event lines.
 """
 import json
 import os
+import re
 import shutil
 import zipfile
 from datetime import datetime
@@ -134,7 +135,8 @@ def bundle(match, last=5):
     if not dirs:
         return None, f"no records for sites matching '{match}'"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    out = os.path.expanduser(f"~/webmon_debug_{''.join(c for c in m if c.isalnum()) or 'all'}_{stamp}.zip")
+    tag = "".join(c for c in re.sub(r"^https?://(www\.)?", "", m) if c.isalnum())[:24] or "all"
+    out = os.path.expanduser(f"~/webmon_debug_{tag}_{stamp}.zip")
     n = 0
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("events.jsonl", "".join(lines[-2000:]))

@@ -360,6 +360,31 @@ def discord_test():
     return _dc_result(*dc_test(load_config(), target))
 
 
+@app.route("/api/debug/bundle", methods=["GET"])
+def api_debug_bundle():
+    """2.7.7: the debug bundle as a download, so no SSH is needed.
+    ?url=<site address> (empty = every site), ?last=<records per site, 1-20>."""
+    from flask import after_this_request, send_file
+    match = (request.args.get("url") or "").strip()
+    try:
+        last = max(1, min(20, int(request.args.get("last", 3))))
+    except ValueError:
+        last = 3
+    path, msg = bundle(match, last)
+    if not path:
+        return jsonify({"ok": False, "error": msg}), 404
+
+    @after_this_request
+    def _cleanup(resp):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return resp
+    return send_file(path, mimetype="application/zip", as_attachment=True,
+                     download_name=os.path.basename(path))
+
+
 @app.route("/api/discord/sample", methods=["POST"])
 def discord_sample():
     cfg = load_config()
@@ -731,3 +756,4 @@ from webmon.discord_bot import (
 from webmon import engine as wm_engine  # noqa: E402  (monitor_running change at run time)
 from webmon.brief import ensure_feature_channels, send_brief  # noqa: E402
 from webmon.race import update_race_board  # noqa: E402
+from webmon.debuglog import bundle  # noqa: E402  (2.7.7: dashboard download)

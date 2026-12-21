@@ -4,6 +4,7 @@ Split out of webmon_gui.py in 2.5.0: the code was moved, not changed.
 """
 
 import os
+import re
 from datetime import datetime
 
 import requests
@@ -137,8 +138,16 @@ def _tg_items(diff, items):
             rest = [x for x in (it.get("lines") or []) if x != it.get("name")]
             if rest:
                 out.append("    " + _tg_escape(" · ".join(rest)[:180]))
-    other = ([f"+ {b}" for b in diff.get("added") or [] if b not in covered]
-             + [f"− {b}" for b in diff.get("removed") or [] if b not in covered])
+    # 2.7.7: a block is covered when it matches a shown line, also when one
+    # was clipped and the other wasn't (long write-ups), or a card's lines
+    # were joined into one block.
+    keys = [re.sub(r"\s+", " ", c).strip()[:80] for c in covered if c]
+
+    def shown(b):
+        k = re.sub(r"\s+", " ", b).strip()
+        return any(k.startswith(c) or c.startswith(k[:80]) or c in k for c in keys if c)
+    other = ([f"+ {b}" for b in diff.get("added") or [] if not shown(b)]
+             + [f"− {b}" for b in diff.get("removed") or [] if not shown(b)])
     if other:
         out += ["", "<b>Other changes</b>"] + [_tg_escape(x[:200]) for x in other[:10]]
     return out
