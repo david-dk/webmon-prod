@@ -61,8 +61,16 @@ def board_urls(cfg, name):
     return [u for u in cfg.get("urls", []) if board_of(cfg, u) == name]
 
 
-def _home(cfg):
-    return (cfg.get("discord_board_country") or "AU").strip().upper()[:2]
+PLACES = {"AU": "Australia", "NZ": "New Zealand"}
+
+
+def _homes(cfg):
+    """The countries this board is about, e.g. ["AU", "NZ"]."""
+    return [c for c in re.split(r"[^A-Z]+", str(cfg.get("discord_board_countries") or "AU, NZ").upper()) if len(c) == 2] or ["AU"]
+
+
+def _homes_label(cfg):
+    return " + ".join(_homes(cfg))
 
 
 def _vid(name):
@@ -228,7 +236,7 @@ def board_enrich(cfg, url, items):
     if not name or not items:
         return items
     vs = {v["id"]: v for v in _victims(cfg, name)}
-    home, now = _home(cfg), _now_epoch()
+    homes, now = _homes(cfg), _now_epoch()
     out = []
     for it in items:
         v = vs.get(_vid(it.get("name"))) or {}
@@ -241,7 +249,7 @@ def board_enrich(cfg, url, items):
             it["deadline"] = due
         out.append(it)
     last = lambda it: ("published", "new", "deadline_moved").count(it["type"]) == 0
-    out.sort(key=lambda it: (last(it), not it.get("hit"), it.get("country") != home,
+    out.sort(key=lambda it: (last(it), not it.get("hit"), it.get("country") not in homes,
                              it["type"] != "published", it.get("deadline") or 9e12))
     return out
 
@@ -268,9 +276,10 @@ def batch_headline(cfg, url, items):
     hits = sum(1 for it in live if it.get("hit"))
     if hits:
         bits.append(f"{hits} keyword match{'es' if hits > 1 else ''}")
-    home = sum(1 for it in live if it.get("country") == _home(cfg))
-    if home:
-        bits.append(f"{home} {_home(cfg)}")
+    for cc in _homes(cfg):
+        n = sum(1 for it in live if it.get("country") == cc)
+        if n:
+            bits.append(f"{n} {cc}")
     due = [it["deadline"] for it in live if it.get("deadline") and it["deadline"] > _now_epoch()]
     if due:
         bits.append(f"first publishes in {_short(min(due) - _now_epoch())}")
@@ -391,13 +400,13 @@ def _soonest(v):
 
 def _views(cfg, vs):
     """{view: (title, victims)}: the lists behind the buttons."""
-    now, home = _now_epoch(), _home(cfg)
+    now, homes = _now_epoch(), _homes(cfg)
     live = [v for v in vs if not v.get("removed")]
     newest = sorted(live, key=lambda v: -(v.get("first") or 0))
     return {
         "new": ("🆕 New in the last 7 days", [v for v in newest if (v.get("first") or 0) > now - 7 * DAY]),
         "due": ("⏳ Publishing soon", sorted((v for v in live if _due(v)), key=_soonest)),
-        "home": (f"{flag(home)} {home}", sorted((v for v in live if v.get("country") == home), key=_soonest)),
+        "home": (" ".join(map(flag, homes)) + " " + _homes_label(cfg), sorted((v for v in live if v.get("country") in homes), key=_soonest)),
         "all": ("📋 All victims", sorted(live, key=lambda v: v["name"].lower())),
         "gone": ("🗑️ Removed", sorted((v for v in vs if v.get("removed")), key=lambda v: -v["removed"])),
         "hits": ("🚨 Keyword matches", sorted((v for v in live if v.get("hit")), key=_soonest)),
@@ -405,9 +414,9 @@ def _views(cfg, vs):
 
 
 def _list_buttons(cfg, name):
-    s, home = _slug(name), _home(cfg)
+    s = _slug(name)
     return [_btn("🆕", "New", f"b:new:{s}:0"), _btn("⏳", "Publishing soon", f"b:due:{s}:0"),
-            _btn(flag(home), "Australia" if home == "AU" else home, f"b:home:{s}:0"),
+            _btn(flag(_homes(cfg)[0]), _homes_label(cfg), f"b:home:{s}:0"),
             _btn("📋", "All victims", f"b:all:{s}:0"), _btn("🔍", "Check now", f"b:check:{s}:0")]
 
 
@@ -426,7 +435,7 @@ def _field(title, lines, total=None):
 
 def build_board(cfg, name, state):
     """The board message."""
-    vs, now, home = _victims(cfg, name), _now_epoch(), _home(cfg)
+    vs, now = _victims(cfg, name), _now_epoch()
     views = _views(cfg, vs)
     live = views["all"][1]
     first = lambda days: sum(1 for v in live if (v.get("first") or 0) > now - days * DAY)
@@ -446,17 +455,23 @@ def build_board(cfg, name, state):
     n_pub = sum(1 for v in live if v.get("published"))
     stats = [f"**{len(live)}** listed · **{len(due)}** counting down · **{n_pub}** published",
              f"**{first(1)}** new today · **{first(7)}** this week" + (f" · **{gone7}** removed" if gone7 else "")]
-    place = "Australia" if home == "AU" else home
-    hits, mine, new = views["hits"][1], views["home"][1], views["new"][1]
+    hits, mine, label = views["hits"][1], views["home"][1], _homes_label(cfg)
     fields = []
     if hits:
         fields.append(_field(f"🚨 Keyword matches ({len(hits)})", [_line(v, _status(v), mark=False) for v in hits]))
-    fields.append(_field("⏳ Publishing next", [_line(v, _status(v)[2:]) for v in due[:8]] or ["No timers running"],
-                         len(due) or 1))
-    if mine:
-        fields.append(_field(f"{flag(home)} {place} ({len(mine)})", [_line(v, _status(v), flags=False) for v in mine[:10]], len(mine)))
-    if new:
-        fields.append(_field("🆕 Latest", [_line(v, f"<t:{v['first']}:R>") for v in new[:5]], len(new)))
+    # 2.11: the board is about your countries; everyone else is behind the buttons
+    latest = sorted((v for v in mine if v.get("first")), key=lambda v: -v["first"])
+    fields.append(_field(f"🆕 Latest {label}", [_line(v, f"<t:{v['first']}:R>") for v in latest[:15]] or ["Nothing new"],
+                         len(latest) or 1))
+    soon = [v for v in mine if _due(v)]
+    fields.append(_field(f"⏳ Publishing next {label}", [_line(v, _status(v)[2:]) for v in soon[:15]] or ["No timers running"],
+                         len(soon) or 1))
+    totals = []
+    for cc in _homes(cfg):
+        here = [v for v in mine if v.get("country") == cc]
+        totals.append(f"{flag(cc)} {PLACES.get(cc, cc)}: **{len(here)}** listed · **{sum(1 for v in here if _due(v))}** counting down"
+                      f" · **{sum(1 for v in here if v.get('published'))}** published")
+    fields.append(_field(f"📊 Total {label}", totals))
     if gone7:
         fields.append(_field("🗑️ Removed", [_line(v, f"<t:{v['removed']}:R>") for v in views["gone"][1][:gone7][:5]], gone7))
     return {"title": f"📌 {_md(name)}", "description": "\n".join(sites + stats),

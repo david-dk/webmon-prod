@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.11.0 (2026-12-22)
+
+- #2027-board is now about Australia and New Zealand, in this order: keyword
+  matches, latest (up to 15), publishing next (up to 15), then totals for each
+  country. The worldwide "Publishing next" is gone from the board; the buttons
+  still list everyone.
+- The Australia button is now AU + NZ. Batch alerts count and list both first.
+- "discord_board_countries" replaces "discord_board_country".
+
 ## v2.10.3 (2026-12-22)
 
 - Fix: 2027's timers were still missing where the saved config has

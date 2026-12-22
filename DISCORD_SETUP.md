@@ -254,14 +254,14 @@ alert, set `"discord_images_below": false` in the config file.
 
 With the bot on, webmon makes **#2027-board** on the next check of either 2027
 address and edits its one message after every check. Buttons under it list
-New, Publishing soon, Australia and All victims (only you see the list), and
+New, Publishing soon, AU + NZ and All victims (only you see the list), and
 **Check now** runs a check. Mute the channel if you like: it never pings.
 
 When 5 or more victims land in one check you get one message, with the full
 list in a silent thread under it.
 
 Settings, in the config file: `discord_boards` (on/off), `discord_batch_min`
-(5; 0 = off), `discord_board_country` (AU).
+(5; 0 = off), `discord_board_countries` (AU, NZ).
 
 ## What each alert looks like
 

@@ -128,7 +128,8 @@ b = board.build_board(cfg, "2027", state)
 check("both addresses' victims counted once", "**5** listed" in b["description"], b["description"])
 check("victims already there aren't new", "**0** new today" in b["description"], b["description"])
 check("published + timers counted", "**3** counting down" in b["description"] and "**2** published" in b["description"], b["description"])
-nxt = next(f for f in b["fields"] if "Publishing next" in f["name"])["value"]
+check("sections in order", [f["name"] for f in b["fields"]] == ["🆕 Latest AU + NZ", "⏳ Publishing next AU + NZ", "📊 Total AU + NZ"], b["fields"])
+nxt = str([v["name"] for v in board._views(cfg, board._victims(cfg, "2027"))["due"][1]])
 check("soonest first", nxt.index("Tonkin") < nxt.index("Golden Steps") < nxt.index("PsychPlus"), nxt)
 
 # ── Quiet tick: same page, timer an hour on ──
@@ -207,17 +208,24 @@ check("removed once every address drops it", "**64** listed" in dsc and "**1** r
 # ── 2.10.2: dates and names for victims listed before the board ──
 from datetime import datetime, timedelta  # noqa: E402
 os.remove(core.BOARD_FILE)
+def field(b, word):
+    return next(f["value"] for f in b["fields"] if word in f["name"])
+
+
 long = "Hearing Australia’s 6,458-file archive exposes appointment rows across 732 exports and staff notes."
 day_ago = (datetime.now() - timedelta(hours=30)).isoformat(timespec="seconds")
 st = {ONION: {"history": [{"ts": day_ago, "added": [long], "removed": []}]}}
-html = page([("hearing.com.au", "1h left", long), ("Alpha Co", "0h left"), ("Beta Co", "PUBLISHED|3 downloads"), ("Gamma Co", "9h left")])
+html = page([("hearing.com.au", "1h left", long), ("alpha.co.nz", "0h left"), ("Beta Co", "PUBLISHED|3 downloads"), ("Gamma Co", "9h left")])
 sc = core.effective_cfg(cfg, ONION)
 board.board_note(cfg, ONION, html, sc, None, st, False)
 b = board.build_board(cfg, "2027", st)
 check("an old alert that only had the write-up still dates the victim", "**0** new today · **1** this week" in b["description"], b["description"])
 check("the name is the whole name", "**Hearing Australia**" in str(b["fields"]), b["fields"])
-nx = b["fields"][0]["value"].split("\n")
-check("0h left reads 'any minute now', on top", nx[0] == "**Alpha Co** · any minute now", nx)
+nx = field(b, "Publishing next").split("\n")
+check("0h left reads 'any minute now', on top", nx[0] == "**alpha.co.nz** 🇳🇿 · any minute now" and len(nx) == 2, nx)
+check("only AU and NZ in the lists", "Gamma" not in str(b["fields"]) and "Beta" not in str(b["fields"]))
+check("totals per country", field(b, "Total") == "🇦🇺 Australia: **1** listed · **1** counting down · **0** published\n"
+      "🇳🇿 New Zealand: **1** listed · **1** counting down · **0** published", field(b, "Total"))
 check("no dangling words when there's nothing to say", not re.search(r"listed$|· $", "\n".join(f["value"] for f in b["fields"]), re.M))
 data = json.load(open(core.BOARD_FILE)); vs = data["2027"]["victims"]
 old = vs.pop("hearingaustralia"); old["name"] = "Hearing"; vs["hearing"] = old
