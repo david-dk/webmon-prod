@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.8.1 (2026-12-22)
+
+- Group channel icons stay 🟢 while at least one address is up (was 🟡 when
+  some were down). 🔴 still means every address is down.
+
 ## v2.8.0 (2026-12-22)
 
 2027 Dataleaks posts many victims in one go, so it gets its own handling.

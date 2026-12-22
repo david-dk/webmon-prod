@@ -130,7 +130,7 @@ def _repair_webhook(cfg, ent):
 
 def _group_icon(cfg, urls, state):
     """⏸ if every site in the group is paused. 2.7.6: 🔴 only when every active
-    address is down, 🟡 when some are (a mirror down, another up), else 🟢."""
+    address is down. 2.8.1: 🟢 as long as one address is up."""
     paused = set(cfg.get("paused_urls", []))
     active = [u for u in urls if u not in paused]
     if not active:
@@ -139,8 +139,6 @@ def _group_icon(cfg, urls, state):
         down = [u for u in active if (state.get(u) or {}).get("down_alerted")]
         if down and len(down) == len(active):
             return "🔴"
-        if down:
-            return "🟡"
     return "🟢"
 
 

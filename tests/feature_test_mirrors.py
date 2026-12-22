@@ -89,7 +89,7 @@ check("mirror does not alert it again", not [c for c in CALLS if "telegram" in c
 check("mirror still records the change", state[B]["status"] == "changed")
 
 state[A]["down_alerted"] = True
-check("one address down: 🟡", _group_icon(cfg, [A, B], state) == "🟡")
+check("one address down, one up: 🟢", _group_icon(cfg, [A, B], state) == "🟢")
 state[B]["down_alerted"] = True
 check("all addresses down: 🔴", _group_icon(cfg, [A, B], state) == "🔴")
 state[A]["down_alerted"] = state[B]["down_alerted"] = False
