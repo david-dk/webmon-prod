@@ -23,6 +23,8 @@ from datetime import datetime
 _board_lock = threading.RLock()
 DAY = 86400
 DUE_SLACK = 2 * 3600        # a timer has to move by more than this to count as a new deadline
+SAME_TIME = 4500            # two readings of one timer are at most about an hour apart
+REMIND_TOGETHER = 600       # victims due within 10 minutes of each other share a reminder
 REMOVED_KEEP_DAYS = 30
 PAGE_CHARS = 3600           # one page of a list (an embed holds 4096)
 LINES_PER_PAGE = 25
@@ -81,7 +83,7 @@ def _vid(name):
 
 def _narrow(v, lo, hi):
     """"42h left" only says 42 to 43 hours. Each check narrows it down; a timer
-    that no longer fits is a new deadline."""
+    that no longer fits is a new deadline. Returns the old one when it moved."""
     old = v.get("due")
     if old:
         a, b = max(old[0], lo), min(old[1], hi)
@@ -92,6 +94,13 @@ def _narrow(v, lo, hi):
             v["due"] = [lo, hi]
             return
         v["due_moved"] = _now_epoch()
+        v["due"] = [lo, hi]
+        v.pop("reminded", None)
+        # Two addresses that disagree would flip back and forth: say each time once.
+        past = v.setdefault("due_said", [])
+        known = any(abs(lo - x) <= SAME_TIME for x in past)
+        v["due_said"] = [x for x in past if abs(old[0] - x) > SAME_TIME][-5:] + [old[0]]
+        return None if known else old[0]
     v["due"] = [lo, hi]
 
 
@@ -129,7 +138,7 @@ def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
         return
     if not any(c["left"] or c["published"] for c in cards):
         add_log("WARN", f"{name} board: {len(cards)} victims read but no timer or PUBLISHED label on any of them")
-    now = _now_epoch()
+    now, moved = _now_epoch(), {}
     with _board_lock:
         data = _load()
         b = data.setdefault(name, {"victims": {}, "pages": {}})
@@ -162,7 +171,9 @@ def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
             v["country"] = f["country"] or v.get("country") or ""
             v["urls"][url] = seen
             if c["left"]:
-                _narrow(v, now + c["left"][0], now + c["left"][1])
+                was = _narrow(v, now + c["left"][0], now + c["left"][1])
+                if was:
+                    moved[k] = was
                 v.pop("published", None)
             elif c["published"] and not v.get("published"):
                 v["published"] = now if v.get("due") or fresh else 1     # 1: before the board knew
@@ -189,6 +200,8 @@ def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
             if (not vs[k]["urls"] and not vs[k].get("removed")) or now - (vs[k].get("removed") or now) > REMOVED_KEEP_DAYS * DAY:
                 vs.pop(k)
         _save(data)
+    if moved:
+        _safe(notify_moved, cfg, url, name, moved)
 
 
 def _victims(cfg, name):
@@ -368,6 +381,110 @@ def dc_notify_batch(cfg, url, items, head):
             add_log("WARN", f"Full list for {name} not sent in full: {e}")
             break
     return msg is not None or group, (err or f"batch of {len(items)} sent")
+
+
+# ── Deadline alerts (2.12) ───────────────────
+
+def _watched(cfg, name):
+    """Listed victims you'd want a ping about: your countries and keyword matches."""
+    homes = _homes(cfg)
+    return [v for v in _victims(cfg, name) if not v.get("removed") and not v.get("published")
+            and (v.get("hit") or v.get("country") in homes)]
+
+
+def _names(vs):
+    return ", ".join(v["name"] for v in vs[:3]) + (f" +{len(vs) - 3} more" if len(vs) > 3 else "")
+
+
+def _announce(cfg, url, head, lines, color):
+    """One short alert, to the same places as this site's other alerts."""
+    embed = {"description": _trim("\n".join(lines), 4000), "color": color, "footer": _footer(), "timestamp": _utc_iso()}
+    payload = {"content": head, "embeds": [embed], "username": "Deadline"}
+    comps = _components([_btn("🔍", "Check site now", f"c:{url_to_filename(url)[:12]}")]) if _bot_can_post(cfg) else None
+    sent = False
+    if _dc_enabled(cfg):
+        tkey, tname = _site_thread(cfg, url)
+        msg, err = dc_send(cfg, "site", dict(payload), None, tkey, tname, components=comps)
+        sent = msg is not None
+        if cfg.get("discord_group_channels"):
+            gmsg, _ = _safe(dc_send_group_copy, cfg, url, dict(payload), None, comps) or (None, None)
+            sent = sent or gmsg is not None
+        if not sent:
+            add_log("ERROR", f"Discord deadline alert FAILED: {err}")
+    if cfg.get("telegram_enabled"):
+        plain = [re.sub(r"<t:(\d+):\w>", lambda m: datetime.fromtimestamp(int(m[1])).strftime("%a %d %b %H:%M"), x)
+                 for x in lines]
+        text = "\n".join([f"<b>{_tg_escape(head)}</b>", ""] + [_tg_escape(push_text(x)) for x in plain])
+        sent = send_telegram(cfg, text[:3900])[0] or sent
+    return sent
+
+
+def _tracked(v):
+    """⏰ deadlines set by hand for this victim."""
+    key = _squash(v["name"])
+    return [d for d in list_deadlines(include_done=False)
+            if len(key) >= 3 and _squash(d.get("block")).startswith(key)]
+
+
+def notify_moved(cfg, url, name, moved):
+    """The group changed a timer. moved: {victim id: the old time}."""
+    urls = set(board_urls(cfg, name))
+    for v in _victims(cfg, name):
+        if v["id"] in moved:
+            for d in _tracked(v):             # a reminder set by hand follows the new time
+                if d.get("url") in urls:
+                    add_deadline(d["url"], d["block"], v["due"][0], added_by=d.get("added_by") or "webmon")
+    if not cfg.get("discord_board_deadline_alerts", True):
+        return
+    vs = sorted((v for v in _watched(cfg, name) if v["id"] in moved), key=_soonest)
+    if not vs:
+        return
+    later = [v["due"][0] > moved[v["id"]] for v in vs]
+    what = "extended" if all(later) else ("cut short" if not any(later) else "changed")
+    lines = []
+    for v, up in zip(vs, later):
+        was, due = moved[v["id"]], v["due"][0]
+        lines.append(f"{_line(v)} · {'extended' if up else 'cut short'} by about {_short(abs(due - was) + 1800)}\n"
+                     f"<t:{was}:f> → **<t:{due}:f>** · <t:{due}:R>")
+    add_log("ALERT", f"⏰ {name}: deadline {what}: {_names(vs)}")
+    _announce(cfg, url, f"⏰ {name} · Deadline {what} · {_names(vs)}", lines, DC_AMBER)
+
+
+def board_reminders(cfg=None):
+    """1 hour before a watched victim is due: one alert for all due together."""
+    cfg = cfg or load_config()
+    if not cfg.get("discord_board_reminders", True):
+        return
+    now, paused = _now_epoch(), set(cfg.get("paused_urls", []))
+    for name in dict.fromkeys(board_of(cfg, u) for u in cfg.get("urls", [])):
+        urls = [u for u in board_urls(cfg, name) if u not in paused] if name else []
+        if not urls:
+            continue
+        near = [v for v in _watched(cfg, name) if v.get("due") and not v.get("reminded")
+                and v["due"][0] - 3600 - REMIND_TOGETHER <= now < v["due"][1]]
+        if not any(v["due"][0] - 3600 <= now for v in near):
+            continue
+        # One set by hand with ⏰ for the same time already reminds you.
+        ask = [v for v in near if not any(abs(d["due"] - v["due"][0]) <= DUE_SLACK for d in _tracked(v))]
+        ok = True
+        if ask:
+            ask.sort(key=_soonest)
+            url = next((u for u in urls if u in ask[0]["urls"]), urls[0])
+            soon = ask[0]["due"][0] - now
+            left = "1 hour left" if soon > 2400 else "Under 1 hour left"
+            add_log("ALERT", f"⏰ {name}: {left}: {_names(ask)}")
+            ok = _announce(cfg, url, f"⏰ {name} · {left} · {_names(ask)}",
+                           [f"{_line(v)} · could publish from <t:{v['due'][0]}:t> · <t:{v['due'][0]}:R>" for v in ask], DC_RED)
+        with _board_lock:
+            data = _load()
+            vs = (data.get(name) or {}).get("victims") or {}
+            for v in near:
+                if v["id"] in vs:
+                    tries = vs[v["id"]]["remind_tries"] = 0 if ok else int(vs[v["id"]].get("remind_tries") or 0) + 1
+                    if ok or tries >= 3:
+                        vs[v["id"]]["reminded"] = now
+                        vs[v["id"]].pop("remind_tries", None)
+            _save(data)
 
 
 # ── The board ────────────────────────────────
@@ -611,7 +728,8 @@ from webmon.discord_out import (  # noqa: E402
     _dc_request, _dc_save_rt, _dc_screenshot_files, _epoch, _footer, _md, _now_epoch, _rel,
     _site_thread, _trim, _utc_iso, dc_send, DC_SILENT, push_text,
 )
-from webmon.deadlines import DISCORD_API  # noqa: E402
+from webmon.deadlines import add_deadline, DISCORD_API, list_deadlines  # noqa: E402
+from webmon.telegram import _tg_escape, send_telegram  # noqa: E402
 from webmon.discord_channels import (  # noqa: E402
     _bot_can_manage, _bot_headers, _category, _guild_id, _perm_hint, _slug, dc_send_group_copy,
     GROUP_CATEGORY,

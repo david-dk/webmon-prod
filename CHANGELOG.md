@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.12.0 (2026-12-22)
+
+For 2027 victims in Australia or New Zealand, or matching a keyword:
+
+- An alert when the group changes a timer: "⏰ 2027 · Deadline extended ·
+  ForHealth Group Australia", with the old and new time. Moves under 2 hours are
+  ignored (the site only shows whole hours). A reminder set by hand with ⏰
+  follows the new time, for any victim.
+- A reminder 1 hour before a timer runs out. Victims due together share one, and
+  a changed deadline gets a new reminder.
+- Both go to Discord and Telegram, like other alerts. Off:
+  "discord_board_deadline_alerts", "discord_board_reminders".
+
 ## v2.11.0 (2026-12-22)
 
 - #2027-board is now about Australia and New Zealand, in this order: keyword

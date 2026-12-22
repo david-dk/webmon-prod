@@ -260,7 +260,11 @@ New, Publishing soon, AU + NZ and All victims (only you see the list), and
 When 5 or more victims land in one check you get one message, with the full
 list in a silent thread under it.
 
-Settings, in the config file: `discord_boards` (on/off), `discord_batch_min`
+For AU, NZ and keyword matches you also get an alert when a timer is extended or
+cut short, and a reminder 1 hour before it runs out.
+
+Settings, in the config file: `discord_board_deadline_alerts` and
+`discord_board_reminders` (on/off), `discord_boards` (on/off), `discord_batch_min`
 (5; 0 = off), `discord_board_countries` (AU, NZ).
 
 ## What each alert looks like

@@ -21,7 +21,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.11.0"
+APP_VERSION = "2.12.0"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -130,6 +130,8 @@ DEFAULT_CONFIG = {
     "mirror_dedupe": True,                # 2.7.6: one alert per victim across a group's addresses         # 2.7.5: pictures in a silent message under the alert
     "discord_boards": True,               # 2.8: live board channel for sites with a "board" name (needs the bot)
     "discord_board_countries": "AU, NZ",  # 2.11: the countries a board shows; also first in batch alerts
+    "discord_board_deadline_alerts": True,  # 2.12: tell me when a board timer is extended or cut short
+    "discord_board_reminders": True,      # 2.12: 1 hour before a board victim is due
     "discord_batch_min": 5,               # 2.8: board sites: this many victims at once = one summary + a thread
     "discord_smart_alerts": True,         # 2.0: one card per victim, facts, change types, cropped screenshots
     "discord_alert_removals": True,       # alert when entries only disappear

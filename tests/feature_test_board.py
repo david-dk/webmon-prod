@@ -237,6 +237,61 @@ v0 = json.load(open(core.BOARD_FILE)); [v0["2027"]["victims"][k].pop("published"
 json.dump(v0, open(core.BOARD_FILE, "w"))
 board.board_note(cfg, ONION, html, sc, None, st)
 check("already published before we could tell: no made-up time", json.load(open(core.BOARD_FILE))["2027"]["victims"]["betaco"]["published"] == 1)
+
+# ── 2.12: deadline changed, 1 hour reminder ──
+os.remove(core.BOARD_FILE)
+
+
+def look(*cards):
+    CALLS.clear()
+    board.board_note(cfg, ONION, page(list(cards)), sc, None, st)
+    return pings()
+
+
+def pings():
+    return [c[2].get("content") or c[2].get("text") for c in CALLS if "⏰" in str(c[2].get("content") or c[2].get("text"))]
+
+
+def remind(shift):
+    """Run the reminder as if `shift` seconds had passed."""
+    CALLS.clear()
+    real = board._now_epoch
+    board._now_epoch = lambda: int(time.time()) + shift
+    try:
+        board.board_reminders(cfg)
+    finally:
+        board._now_epoch = real
+    return pings()
+
+
+FH, US, NZ = "ForHealth Group Australia", "Plain Corp", "kiwi.co.nz"
+look((FH, "5h left"), (US, "5h left"), (NZ, "5h left"))
+check("no reminder with 5 hours to go", not remind(0))
+check("rounding isn't a change", not look((FH, "4h left"), (US, "5h left"), (NZ, "5h left")) and not look((FH, "5h left"), (US, "5h left"), (NZ, "5h left")))
+p = look((FH, "29h left"), (US, "29h left"), (NZ, "5h left"))
+check("extended: main, group and Telegram each told once", len(p) == 3 and all("⏰ 2027 · Deadline extended · " + FH in x for x in p), p)
+check("...with old and new time, Telegram in plain words", "extended by about 24h" in str(CALLS) and "<t:" not in p[-1] and "→" in p[-1], p[-1])
+check("other countries stay quiet", US not in str(p))
+check("the same timer again says nothing", not look((FH, "29h left"), (US, "29h left"), (NZ, "5h left")))
+check("an address still showing the old time doesn't flip-flop", not look((FH, "5h left"), (US, "29h left"), (NZ, "5h left"))
+      and not look((FH, "29h left"), (US, "29h left"), (NZ, "5h left")))
+p = look((FH, "3h left"), (US, "29h left"), (NZ, "5h left"), ("wattle.com.au", "3h left"))
+check("cut short", len(p) == 3 and "Deadline cut short" in p[0], p)
+p = remind(2 * 3600 + 5)
+check("1 hour reminder, shared by those due together", len(p) == 3 and "⏰ 2027 · 1 hour left · " in p[0] and FH in p[0] and "wattle" in p[0] and NZ not in p[0], p)
+check("reminded once", not remind(2 * 3600 + 60))
+check("the NZ one gets its own later", NZ in str(remind(4 * 3600 + 5)))
+look((FH, "50h left"), (US, "29h left"), (NZ, "5h left"))
+check("a new deadline gets a new reminder", FH in str(remind(49 * 3600 + 5)))
+d, _ = add_deadline(ONION, FH + " · Exposed files include staff records and invoices.")
+look((FH, "80h left"), (US, "29h left"), (NZ, "5h left"))
+from webmon.deadlines import list_deadlines  # noqa: E402
+mine = [x for x in list_deadlines(False) if FH in x["block"]]
+check("a hand-set reminder follows the new time", len(mine) == 1 and abs(mine[0]["due"] - time.time() - 80 * 3600) < 60, mine)
+check("...and isn't doubled", not remind(79 * 3600 + 5))
+look((FH, "PUBLISHED|0 downloads"), (US, "29h left"), (NZ, "5h left"))
+check("published: no reminder", FH not in str(remind(79 * 3600 + 5)))
+
 PAGES[ONION] = page(state_new + gone); os.remove(core.BOARD_FILE); PAGES[CLEAR] = PAGES[ONION]
 for u in (ONION, CLEAR):
     engine._check_one(u, cfg, state)

@@ -300,6 +300,7 @@ def _deadline_loop():
     last_sync = 0
     while True:
         _safe(check_deadlines)
+        _safe(board_reminders)                     # 2.12: 1 hour before an AU / NZ / keyword victim is due
         _safe(rl_watch_keywords)
         _safe(rl_country_feed)
         _safe(rl_url_watch)                       # 2.7: new leak-site URLs for linked groups
@@ -425,4 +426,4 @@ from webmon.discord_channels import (
     ensure_country_channels, iconed, sync_group_channels, sync_thread_titles,
 )  # noqa: E402
 from webmon.brief import ensure_feature_channels, maybe_send_brief  # noqa: E402
-from webmon.board import board_due  # noqa: E402
+from webmon.board import board_due, board_reminders  # noqa: E402
