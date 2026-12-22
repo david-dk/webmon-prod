@@ -20,7 +20,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.7.8"
+APP_VERSION = "2.8.0"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -44,6 +44,9 @@ SNAPSHOT_DIR = os.path.expanduser(_env("WEBMON_SNAPSHOTS", "~/webmon_snapshots")
 # its own WEBMON_STATE can never post into the live install's threads.
 DISCORD_STATE_FILE = os.path.expanduser(_env(
     "WEBMON_DISCORD_STATE", os.path.splitext(STATE_FILE)[0] + "_discord.json"))
+# 2.8: who is on each live board (webmon/board.py)
+BOARD_FILE = os.path.expanduser(_env(
+    "WEBMON_BOARDS", os.path.splitext(STATE_FILE)[0] + "_boards.json"))
 APP_LABEL = "DKrypt webmon [DEV]" if IS_DEV else "DKrypt webmon"
 LOG_LINES = deque(maxlen=500)
 
@@ -123,6 +126,9 @@ DEFAULT_CONFIG = {
     "discord_images_below": True,
     "telegram_screenshots": True,         # 2.7.6: screenshot sent silently after the alert text
     "mirror_dedupe": True,                # 2.7.6: one alert per victim across a group's addresses         # 2.7.5: pictures in a silent message under the alert
+    "discord_boards": True,               # 2.8: live board channel for sites with a "board" name (needs the bot)
+    "discord_board_country": "AU",        # 2.8: country listed first on boards and in batch alerts
+    "discord_batch_min": 5,               # 2.8: board sites: this many victims at once = one summary + a thread
     "discord_smart_alerts": True,         # 2.0: one card per victim, facts, change types, cropped screenshots
     "discord_alert_removals": True,       # alert when entries only disappear
     "discord_health_alerts": True,        # site down / recovered
@@ -252,14 +258,17 @@ DEFAULT_CONFIG = {
         # Switching it on re-baselines quietly (format_signature), no flood.
         "http://2027-dataleaks.at/": {
             "auto_cards": True,
+            "board": "2027",          # 2.8: own live board (#2027-board) + batch alerts
         },
         # 2.7.8: the onion copy has the same cards. Without card mode the heading
         # link (uq.edu.au) was dropped and alerts named victims by their write-up.
         "http://io5eso7g5lblpq5jq5qyfsqvt45s7t3hsvw2k3wj7rm6ftekn6fadgqd.onion": {
             "auto_cards": True,
+            "board": "2027",          # 2.8: own live board (#2027-board) + batch alerts
         },
         "http://io5eso7g5lblpq5jq5qyfsqvt45s7t3hsvw2k3wj7rm6ftekn6fadgqd.onion/": {
             "auto_cards": True,
+            "board": "2027",          # 2.8: own live board (#2027-board) + batch alerts
         },
         # Qilin: server-rendered PHP (Yii), names present in initial HTML, so no
         # count-wait/retry needed. But the victim NAME is <a class="item_box-title">
@@ -493,7 +502,7 @@ def effective_cfg(cfg, url):
     # reshape every other site's extraction.
     for k, empty in (("api_format", ""), ("block_fields", []),
                      ("block_exclude_selectors", []), ("profile", ""),
-                     ("auto_cards", False)):
+                     ("auto_cards", False), ("board", "")):
         if k not in site:
             merged[k] = empty
 

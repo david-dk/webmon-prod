@@ -458,6 +458,9 @@ def build_change_embeds(cfg, url, diff, when_iso=None, history=None, image_ref=N
 def dc_notify_change(cfg, url, diff, entry=None, test=False):
     entry = entry or {}
     if entry.get("last_items") and cfg.get("discord_smart_alerts", True):
+        head = None if test else batch_headline(cfg, url, entry["last_items"])
+        if head:                                  # 2.8: a big drop on a board site
+            return dc_notify_batch(cfg, url, entry["last_items"], head)
         return dc_notify_items(cfg, url, diff, entry, test)
     files, ref = ([], None)
     if cfg.get("discord_screenshots", True):
@@ -1150,4 +1153,5 @@ from webmon.records import (
 from webmon.discord_bot import (
     _bot,
 )  # noqa: E402
+from webmon.board import batch_headline, dc_notify_batch  # noqa: E402
 from webmon import engine as wm_engine  # noqa: E402  (_next_check_at, monitor_running change at run time)

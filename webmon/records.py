@@ -272,8 +272,9 @@ def record_facts(lines, site_url="", seen_epoch=None):
         found = _name_from_domain(name, domain)
         if found:
             name = found
-        elif _sentence_like(name):
-            name = domain
+        elif _sentence_like(name) or (len(name.split()) >= 6
+                                      and _alnum(clean_label(lines[0])) in (_alnum(domain), "www" + _alnum(domain))):
+            name = domain       # 2.8: also when the heading IS the domain and a write-up follows
     # "Theta Pty Ltd - theta.com.au - 1TB": the name is the first part that isn't
     # a website or a size (only splits on spaced separators, so "Coca-Cola" stays).
     parts = [p.strip() for p in re.split(r"\s+[-–—|·,]\s+|\s*[·|]\s*", name) if p and p.strip()]
@@ -370,7 +371,7 @@ def describe_change(old_raw, new_raw, cfg, diff, site_url, seen_iso=None):
     items.sort(key=lambda it: ITEM_ORDER.index(it["type"]))
     # 2.7.5: a company description split off from its card is not a victim
     items = [it for it in items if it.get("domain") or it.get("size") or not _DESCRIPTOR_RE.match(it.get("name") or "")]
-    return items[:40]
+    return items          # 2.8: all of them; each channel caps what it shows
 
 
 _FOOTERISH_RE = re.compile(

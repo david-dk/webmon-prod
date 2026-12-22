@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.8.0 (2026-12-22)
+
+2027 Dataleaks posts many victims in one go, so it gets its own handling.
+
+- New: #2027-board, a live message edited after every check of either 2027
+  address: totals, keyword matches, Australian victims, who is publishing next
+  (live countdowns), latest, removed, and whether each address is up. Buttons
+  list New, Publishing soon, Australia and All victims (only you see them) and
+  run a check. The onion and clearnet copies share it and each victim counts
+  once. The bot makes the channel on the first check. Off: "discord_boards".
+- New: 5 or more victims in one check of 2027 arrive as one message:
+  "🆕 2027 · 14 new · 3 AU · first publishes in 22h". The full list goes in a
+  silent thread under it: keyword matches first, then AU, then soonest.
+  Telegram uses the same headline. "discord_batch_min" sets the number (0 =
+  off), "discord_board_country" the country.
+- 2027's "42h left" timers are now read. They still never cause an alert, but
+  show on the board and in alerts, and the ⏰ button no longer asks for a date.
+- Fix (every site): keywords were matched against the first 40 new entries
+  only, so a watched name further down a big drop was missed. All are checked.
+- Fix: a card whose heading is a website ("wattle.com.au") could be named by
+  its write-up.
+- New webmon/board.py and tests/feature_test_board.py. Any card-layout site can
+  have a board: set "board": "Name" in its entry under "sites".
+
 ## v2.7.8 (2026-12-22)
 
 - 2027 Dataleaks onion address: card mode is now on, as it already was for

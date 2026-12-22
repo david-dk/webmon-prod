@@ -1,0 +1,570 @@
+"""webmon.board: 2.8 a live Discord board for one group, and batch alerts.
+
+Some groups (2027 Dataleaks) post many victims in one go, on more than one
+address. A site with a "board" name in its settings gets:
+
+  - #<name>-board: one message, edited after every check, with totals, who is
+    publishing next, the country you care about and keyword matches first, and
+    buttons to list the rest (only you see the lists).
+  - Batch alerts: `discord_batch_min` or more victims in one check arrive as
+    ONE message, with the full list in a thread under it.
+
+Sites with the same board name share a board, so an onion address and its
+clearnet copy count each victim once. Who is on the board is kept in
+BOARD_FILE; alerts and change detection don't depend on it.
+"""
+
+import json
+import os
+import re
+import threading
+from datetime import datetime
+
+_board_lock = threading.RLock()
+DAY = 86400
+DUE_SLACK = 2 * 3600        # a timer has to move by more than this to count as a new deadline
+REMOVED_KEEP_DAYS = 30
+PAGE_CHARS = 3600           # one page of a list (an embed holds 4096)
+LINES_PER_PAGE = 25
+
+
+# ── Store ────────────────────────────────────
+
+def _load():
+    try:
+        with open(BOARD_FILE) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        # Never treat a damaged file as empty and save over it.
+        os.replace(BOARD_FILE, BOARD_FILE + ".bad")
+        add_log("WARN", f"Board file was damaged; kept as {BOARD_FILE}.bad and started again")
+        return {}
+
+
+def _save(data):
+    tmp = BOARD_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, BOARD_FILE)
+
+
+def board_of(cfg, url):
+    """The board name a site belongs to, or ""."""
+    if not cfg.get("discord_boards", True):
+        return ""
+    return str(((cfg.get("sites") or {}).get(url) or {}).get("board") or "").strip()
+
+
+def board_urls(cfg, name):
+    return [u for u in cfg.get("urls", []) if board_of(cfg, u) == name]
+
+
+def _home(cfg):
+    return (cfg.get("discord_board_country") or "AU").strip().upper()[:2]
+
+
+def _vid(name):
+    return _alnum(name)[:60] or re.sub(r"\s+", " ", (name or "").strip().lower())[:60]
+
+
+# ── Noting who is on the page ────────────────
+
+def _narrow(v, lo, hi):
+    """"42h left" only says 42 to 43 hours. Each check narrows it down; a timer
+    that no longer fits is a new deadline."""
+    old = v.get("due")
+    if old:
+        a, b = max(old[0], lo), min(old[1], hi)
+        if a <= b:
+            v["due"] = [a, b]
+            return
+        if a - b <= DUE_SLACK:      # rounding: keep the newer reading, not a move
+            v["due"] = [lo, hi]
+            return
+        v["due_moved"] = _now_epoch()
+    v["due"] = [lo, hi]
+
+
+def _history_seen(state, url):
+    """First-seen times from the change history, for victims that were already
+    listed when the board started."""
+    out = {}
+    for h in reversed(((state or {}).get(url) or {}).get("history") or []):
+        ts = _epoch(h.get("ts"))
+        for b in h.get("added") or []:
+            f = record_facts([p.strip() for p in b.split(" | ") if p.strip()] or [b], url, ts)
+            if ts:
+                out.setdefault(_vid(f["name"]), ts)
+    return out
+
+
+def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
+    """Record the victims on this page. items: the change's victims, for removals."""
+    name = board_of(cfg, url)
+    if not name:
+        return
+    cards = card_records(html, scfg)
+    if not cards:
+        return
+    now = _now_epoch()
+    with _board_lock:
+        data = _load()
+        b = data.setdefault(name, {"victims": {}, "pages": {}})
+        vs, pages = b["victims"], b["pages"]
+        # An address seen for the first time (or read in a new way) lists old
+        # victims too: those aren't "new today".
+        seeding = rebaseline or url not in pages
+        seen = max(now, pages.get(url, 0) + 1)        # marks this look at the page
+        if seeding:
+            known = _history_seen(state, url)
+            for k in list(vs):
+                vs[k]["urls"].pop(url, None)
+        for c in cards:
+            f = record_facts(c["lines"], url, now)
+            k = _vid(f["name"])
+            if not k:
+                continue
+            v = vs.get(k)
+            if v is None:
+                v = vs[k] = {"first": known.get(k) if seeding else now, "urls": {}}
+            elif v.pop("removed", None):
+                v["first"] = now                      # listed again
+            v.update(name=f["name"], domain=f["domain"], size=f["size"], extra=f["extra"])
+            v["country"] = f["country"] or v.get("country") or ""
+            v["urls"][url] = seen
+            if c["left"]:
+                _narrow(v, now + c["left"][0], now + c["left"][1])
+                v.pop("published", None)
+            elif c["published"] and not v.get("published"):
+                v["published"] = now if v.get("due") or not seeding else 1     # 1: before the board
+            elif v.get("due") and not v.get("published") and (v["due"][0] > now or v["due"][1] < now - DAY):
+                v.pop("due")                          # timer taken off the card, or ran out a day ago
+        pages[url] = seen
+        for it in items or []:
+            v = vs.get(_vid(it.get("name"))) if it.get("type") == "removed" else None
+            if not v or v["urls"].get(url) == seen:
+                continue
+            v["urls"].pop(url, None)
+            if not any(ts == pages.get(u) for u, ts in v["urls"].items()):
+                v["removed"] = now
+        for k in list(vs):
+            if (not vs[k]["urls"] and not vs[k].get("removed")) or now - (vs[k].get("removed") or now) > REMOVED_KEEP_DAYS * DAY:
+                vs.pop(k)
+        _save(data)
+
+
+def _victims(cfg, name):
+    """[victim] for a board, with countries filled in from ransomware.live's
+    claims where the page doesn't say, and keyword matches marked."""
+    with _board_lock:
+        vs = [dict(v, id=k) for k, v in ((_load().get(name) or {}).get("victims") or {}).items()]
+    if any(not v.get("country") for v in vs):
+        by = {}
+        for e in (_safe(claims_log) or ({}, None))[0].values():
+            if e.get("c"):
+                for key in (_alnum(e.get("n")), _alnum(e.get("w"))):
+                    if len(key) >= 5:
+                        by.setdefault(key, e["c"])
+        for v in vs:
+            if not v.get("country"):
+                v["country"] = by.get(_alnum(v.get("name"))) or by.get(_alnum(v.get("domain"))) or ""
+    kws = [k.strip().lower() for k in cfg.get("keywords", []) if k and k.strip()]
+    for v in vs:
+        text = " ".join(str(v.get(x) or "") for x in ("name", "domain", "extra")).lower()
+        v["hit"] = any(k in text for k in kws)
+    return vs
+
+
+def _due(v):
+    """The earliest the victim can be published, if a timer is running."""
+    return v["due"][0] if v.get("due") and not v.get("published") else None
+
+
+def board_due(cfg, url, block):
+    """Deadline for the ⏰ button: the timer isn't in the entry's text."""
+    name = board_of(cfg, url)
+    if not name:
+        return None
+    f = record_facts([p.strip() for p in re.split(r" \| | · ", block) if p.strip()] or [block], url)
+    with _board_lock:
+        v = ((_load().get(name) or {}).get("victims") or {}).get(_vid(f["name"]))
+    due = _due(v) if v else None
+    return due if due and due > _now_epoch() else None
+
+
+def board_enrich(cfg, url, items):
+    """Give alert items their timer and country; what matters most goes first."""
+    name = board_of(cfg, url)
+    if not name or not items:
+        return items
+    vs = {v["id"]: v for v in _victims(cfg, name)}
+    home, now = _home(cfg), _now_epoch()
+    out = []
+    for it in items:
+        v = vs.get(_vid(it.get("name"))) or {}
+        it = dict(it)
+        it["country"] = it.get("country") or v.get("country") or ""
+        if v.get("hit"):
+            it["hit"] = True
+        due = _due(v) if v else None
+        if it["type"] in ("new", "updated") and not it.get("deadline") and due and due > now:
+            it["deadline"] = due
+        out.append(it)
+    last = lambda it: ("published", "new", "deadline_moved").count(it["type"]) == 0
+    out.sort(key=lambda it: (last(it), not it.get("hit"), it.get("country") != home,
+                             it["type"] != "published", it.get("deadline") or 9e12))
+    return out
+
+
+# ── Batch alerts ─────────────────────────────
+
+def _short(secs):
+    h = max(0, int(secs)) // 3600
+    return f"{h // 24}d {h % 24}h" if h >= 48 else (f"{h}h" if h else "under 1h")
+
+
+def batch_headline(cfg, url, items):
+    """"🆕 2027 · 14 new · 3 AU · first publishes in 22h", or None when this
+    isn't a batch on a board site."""
+    name, least = board_of(cfg, url), int(cfg.get("discord_batch_min", 5) or 0)
+    if not name or not least or len(items or []) < least:
+        return None
+    words = {"new": "new", "published": "published", "deadline_moved": "deadline moved",
+             "updated": "updated", "removed": "removed"}
+    counts = {t: sum(1 for it in items if it["type"] == t) for t in words}
+    lead = max(counts, key=lambda t: counts[t])
+    bits = [f"{n} {words[t]}" for t, n in counts.items() if n]
+    live = [it for it in items if it["type"] != "removed"]
+    hits = sum(1 for it in live if it.get("hit"))
+    if hits:
+        bits.append(f"{hits} keyword match{'es' if hits > 1 else ''}")
+    home = sum(1 for it in live if it.get("country") == _home(cfg))
+    if home:
+        bits.append(f"{home} {_home(cfg)}")
+    due = [it["deadline"] for it in live if it.get("deadline") and it["deadline"] > _now_epoch()]
+    if due:
+        bits.append(f"first publishes in {_short(min(due) - _now_epoch())}")
+    return f"{ITEM_STYLE[lead][0]} {name} · " + " · ".join(bits)
+
+
+def _item_line(it, detail=False):
+    emoji = "🚨" if it.get("hit") else ITEM_STYLE[it["type"]][0]
+    bits = [f"{emoji} **{_md(_trim(it['name'], 70))}**" + (f" {flag(it.get('country'))}" if flag(it.get("country")) else "")]
+    if detail and it.get("domain") and _alnum(it["domain"]) != _alnum(it["name"]):
+        bits.append(_md(it["domain"]))
+    if it.get("size"):
+        bits.append(it["size"])
+    if it.get("deadline") and it["deadline"] > _now_epoch() and it["type"] != "removed":
+        bits.append(f"publishes <t:{it['deadline']}:R>")
+    line = " · ".join(bits)
+    if detail and it.get("extra") and it["type"] != "removed":
+        line += "\n> " + _md(_trim(re.sub(r"\s+", " ", it["extra"]), 180))
+    return line
+
+
+def _chunks(lines, limit=PAGE_CHARS, per=LINES_PER_PAGE):
+    out, cur, size = [], [], 0
+    for ln in lines:
+        if cur and (size + len(ln) + 1 > limit or len(cur) >= per):
+            out.append(cur)
+            cur, size = [], 0
+        cur.append(ln)
+        size += len(ln) + 1
+    return out + [cur] if cur else out
+
+
+def dc_notify_batch(cfg, url, items, head):
+    """One message for the whole drop; the full list goes in a thread under it
+    (silently), so the phone buzzes once."""
+    name = board_of(cfg, url)
+    lines = [_item_line(it) for it in items[:15]]
+    if len(items) > 15:
+        lines.append(f"…and {len(items) - 15} more in the full list")
+    ent = (_dc_load_rt().get("boards") or {}).get(_slug(name)) or {}
+    if ent.get("channel_id"):
+        lines += ["", f"📌 Board: <#{ent['channel_id']}>"]
+    embed = {"title": _trim(f"{nickname_for(cfg, url)}: {len(items)} changes in one go", 256),
+             "description": _trim("\n".join(lines), 4000), "color": ITEM_STYLE[items[0]["type"]][2],
+             "timestamp": _utc_iso(), "footer": _footer()}
+    if url.startswith("http"):
+        embed["url"] = url
+    payload = {"content": head, "embeds": [embed]}
+    comps = _components(_list_buttons(cfg, name)[:3] + [_btn("⏸️", "Pause site", f"p:{url_to_filename(url)[:12]}")]) \
+        if _bot_can_post(cfg) else None
+    tkey, tname = _site_thread(cfg, url)
+    msg, err = dc_send(cfg, "site", dict(payload), None, tkey, tname, components=comps)
+    target, group = msg, False
+    if cfg.get("discord_group_channels"):
+        gmsg, gerr = _safe(dc_send_group_copy, cfg, url, dict(payload), None, comps) or (None, "error")
+        if gmsg is not None:
+            target, group = gmsg, True            # the full list goes in the group's own channel
+        elif gerr != "off":
+            add_log("WARN", f"Group channel copy not sent: {gerr}")
+    if target is None:
+        return False, err or "error"
+
+    thread = None
+    forum = not group and _dc_is_forum(cfg, _dc_hook(cfg, "site"))
+    if _bot_can_manage(cfg) and target.get("channel_id") and target.get("id") and not forum:
+        title = push_text(re.sub(r"^\S+\s", "", head).split(" · first ")[0])
+        thread, terr = _dc_request("POST", f"{DISCORD_API}/channels/{target['channel_id']}/messages/{target['id']}/threads",
+                                   {"name": _trim(f"{title} · {datetime.now():%d %b}", 100), "auto_archive_duration": 10080},
+                                   headers=_bot_headers(cfg))
+        if thread is None:
+            add_log("WARN", f"Couldn't open a thread for the full list ({terr}); posted under the alert instead")
+    files = _dc_screenshot_files(cfg, url)[0] if cfg.get("discord_screenshots", True) else []
+    pages = _chunks([_item_line(it, True) for it in items])
+    for i, page in enumerate(pages):
+        body = {"embeds": [{"title": f"Full list ({len(items)})" + (f" · {i + 1}/{len(pages)}" if len(pages) > 1 else ""),
+                            "description": _trim("\n".join(page), 4096), "color": DC_GREY}],
+                "flags": DC_SILENT, "allowed_mentions": {"parse": []}}
+        pics = files if i == len(pages) - 1 else None
+        if thread and thread.get("id"):
+            m, e = _dc_request("POST", f"{DISCORD_API}/channels/{thread['id']}/messages", body, pics, None, _bot_headers(cfg))
+        elif group:
+            m, e = dc_send_group_copy(cfg, url, body, pics)
+        else:
+            m, e = dc_send(cfg, "site", body, pics, tkey, tname)
+        if m is None:
+            add_log("WARN", f"Full list for {name} not sent in full: {e}")
+            break
+    return msg is not None or group, (err or f"batch of {len(items)} sent")
+
+
+# ── The board ────────────────────────────────
+
+def _line(v, when=None):
+    bits = [("🚨 " if v.get("hit") else "") + f"**{_md(_trim(v['name'], 60))}**"
+            + (f" {flag(v.get('country'))}" if flag(v.get("country")) else "")]
+    if when:
+        bits.append(when)
+    return " · ".join(bits)
+
+
+def _status(v):
+    now, due = _now_epoch(), _due(v)
+    if v.get("removed"):
+        return f"🗑️ removed <t:{v['removed']}:R>"
+    if v.get("published"):
+        return "📂 published" + (f" <t:{v['published']}:R>" if v["published"] > 1 else "")
+    if due:
+        return f"⏳ <t:{due}:R>" if due > now else f"⌛ was due <t:{due}:R>"
+    return "listed" + (f" <t:{v['first']}:R>" if v.get("first") else "")
+
+
+def _views(cfg, vs):
+    """{view: (title, victims)}: the lists behind the buttons."""
+    now, home = _now_epoch(), _home(cfg)
+    live = [v for v in vs if not v.get("removed")]
+    newest = sorted(live, key=lambda v: -(v.get("first") or 0))
+    return {
+        "new": ("🆕 New in the last 7 days", [v for v in newest if (v.get("first") or 0) > now - 7 * DAY]),
+        "due": ("⏳ Publishing soon", sorted((v for v in live if _due(v)), key=_due)),
+        "home": (f"{flag(home)} {home}", [v for v in newest if v.get("country") == home]),
+        "all": ("📋 All victims", sorted(live, key=lambda v: v["name"].lower())),
+        "gone": ("🗑️ Removed", sorted((v for v in vs if v.get("removed")), key=lambda v: -v["removed"])),
+        "hits": ("🚨 Keyword matches", [v for v in newest if v.get("hit")]),
+    }
+
+
+def _list_buttons(cfg, name):
+    s, home = _slug(name), _home(cfg)
+    return [_btn("🆕", "New", f"b:new:{s}:0"), _btn("⏳", "Publishing soon", f"b:due:{s}:0"),
+            _btn(flag(home), "Australia" if home == "AU" else home, f"b:home:{s}:0"),
+            _btn("📋", "All victims", f"b:all:{s}:0"), _btn("🔍", "Check now", f"b:check:{s}:0")]
+
+
+def _field(title, lines, total=None):
+    """A section that never cuts a line in half (Discord allows 1024 characters)."""
+    out, size, total = [], 0, total or len(lines)
+    for ln in lines:
+        if size + len(ln) + 1 > 980:
+            break
+        out.append(ln)
+        size += len(ln) + 1
+    if total > len(out):
+        out.append(f"…and {total - len(out)} more")
+    return {"name": title, "value": "\n".join(out), "inline": False}
+
+
+def build_board(cfg, name, state):
+    """The board message."""
+    vs, now, home = _victims(cfg, name), _now_epoch(), _home(cfg)
+    views = _views(cfg, vs)
+    live = views["all"][1]
+    first = lambda days: sum(1 for v in live if (v.get("first") or 0) > now - days * DAY)
+    paused = set(cfg.get("paused_urls", []))
+    sites, down = [], 0
+    for u in board_urls(cfg, name):
+        s = state.get(u) or {}
+        checks = s.get("checks") or []
+        up = checks[-1].get("up") if checks else None
+        down += up is False and u not in paused
+        icon = "⏸️" if u in paused else ("⚪" if up is None else ("🟢" if up else "🔴"))
+        kind = "Onion" if ".onion" in u else "Clearnet"
+        sites.append(f"{icon} {kind} · checked {_rel(s.get('last_checked'))}")
+    # "due" timers that already ran out stay on the list until the page changes
+    due = views["due"][1]
+    gone7 = sum(1 for v in views["gone"][1] if v["removed"] > now - 7 * DAY)
+    stats = [f"**{len(live)}** listed", f"🆕 **{first(1)}** in 24h", f"**{first(7)}** in 7 days",
+             f"⏳ **{len(due)}** counting down", f"📂 **{sum(1 for v in live if v.get('published'))}** published",
+             f"🗑️ **{gone7}** removed in 7 days"]
+    fields = []
+    hits = views["hits"][1]
+    if hits:
+        fields.append(_field(f"🚨 Keyword matches ({len(hits)})", [_line(v, _status(v)) for v in hits]))
+    mine = views["home"][1]
+    fields.append(_field(f"{flag(home)} {'Australia' if home == 'AU' else home} ({len(mine)})",
+                         [_line(v, _status(v)) for v in mine[:10]] or ["None spotted"], len(mine) or 1))
+    fields.append(_field(f"⏳ Publishing next ({len(due)})",
+                         [_line(v, _status(v)[2:]) for v in due[:10]] or ["No timers running"], len(due) or 1))
+    new = views["new"][1]
+    fields.append(_field(f"🆕 Latest ({len(new)} this week)",
+                         [_line(v, f"<t:{v['first']}:R>") for v in new[:10]] or ["Nothing new this week"], len(new) or 1))
+    if gone7:
+        fields.append(_field("🗑️ Removed lately", [_line(v, f"<t:{v['removed']}:R>") for v in views["gone"][1][:gone7][:5]], gone7))
+    return {"title": f"📌 {_md(name)}", "description": "\n".join(sites) + "\n\n" + " · ".join(stats),
+            "color": DC_RED if hits else (DC_AMBER if down or due else DC_GREEN), "fields": fields,
+            "timestamp": _utc_iso(),
+            "footer": {"text": f"Live board · edited after every check · timers are within about an hour · v{read_version()}"}}
+
+
+def _make_board_channel(cfg, name):
+    gid, err = _guild_id(cfg)
+    if not gid:
+        return None, err
+    cat = _category(cfg, gid, GROUP_CATEGORY)[0] if cfg.get("discord_group_channels") else None
+    body = {"name": f"📌┃{_slug(name)}-board", "type": 0,
+            "topic": f"Live board for {name}: who is listed, who is publishing next. Edited after every check."}
+    if cat:
+        body["parent_id"] = cat
+    ch, err = _dc_request("POST", f"{DISCORD_API}/guilds/{gid}/channels", body, headers=_bot_headers(cfg))
+    if ch is None:
+        return None, _perm_hint(err)
+    add_log("INFO", f"Discord: created #{_slug(name)}-board")
+    return {"channel_id": ch["id"]}, None
+
+
+def _save_ent(key, ent):
+    with _dc_lock:
+        rt = _dc_load_rt()
+        boards = rt.setdefault("boards", {})
+        if ent is None:
+            boards.pop(key, None)
+        else:
+            boards[key] = ent
+        _dc_save_rt(rt)
+
+
+def update_board(cfg, url, state):
+    """Post or edit the board of the group this site belongs to."""
+    name = board_of(cfg, url)
+    if not name or not _dc_enabled(cfg):
+        return False, "off"
+    if not _bot_can_manage(cfg):
+        return False, "The board needs the Discord bot (⚙ › Discord Bot)"
+    with _board_lock:
+        if not (_load().get(name) or {}).get("victims"):
+            return False, "nothing on the board yet"
+        key, h = _slug(name), _bot_headers(cfg)
+        payload = {"embeds": [build_board(cfg, name, state)], "components": _components(_list_buttons(cfg, name)),
+                   "allowed_mentions": {"parse": []}}
+        ent = (_dc_load_rt().get("boards") or {}).get(key)
+        for _ in range(2):
+            if not ent:
+                ent, err = _make_board_channel(cfg, name)
+                if not ent:
+                    add_log("WARN", f"Couldn't make the {name} board: {err}")
+                    return False, err
+                _save_ent(key, ent)
+            base = f"{DISCORD_API}/channels/{ent['channel_id']}"
+            if ent.get("msg_id"):
+                msg, err = _dc_request("PATCH", f"{base}/messages/{ent['msg_id']}", payload, headers=h, give_up_over=10)
+                if msg is not None:
+                    return True, "updated"
+                if "code 10008)" not in err and "code 10003)" not in err:
+                    add_log("WARN", f"Couldn't update the {name} board: {err}")
+                    return False, err
+                if "code 10003)" in err:           # channel deleted: make it again
+                    ent = None
+                    _save_ent(key, None)
+                    continue
+            msg, err = _dc_request("POST", f"{base}/messages", {**payload, "flags": DC_SILENT}, headers=h)
+            if msg is None and "code 10003)" in err:
+                ent = None
+                _save_ent(key, None)
+                continue
+            if msg is None:
+                add_log("WARN", f"Couldn't post the {name} board: {_perm_hint(err)}")
+                return False, err
+            ent["msg_id"] = msg.get("id")
+            _save_ent(key, ent)
+            _dc_request("PUT", f"{base}/pins/{msg.get('id')}", None, headers=h, give_up_over=5)
+            return True, "posted"
+    return False, "error"
+
+
+# ── Buttons ──────────────────────────────────
+
+def board_list(cfg, view, slug, page=0):
+    """One page of a list, as a Discord message body."""
+    name = next((n for n in dict.fromkeys(board_of(cfg, u) for u in cfg.get("urls", [])) if n and _slug(n) == slug), None)
+    lists = _views(cfg, _victims(cfg, name)) if name else {}
+    if view not in lists:
+        return {"content": "That board isn't in webmon any more."}
+    title, vs = lists[view]
+    pages = _chunks([_line(v, _status(v)) for v in vs]) or [["Nothing here right now."]]
+    page = min(max(0, page), len(pages) - 1)
+    body = {"embeds": [{"title": _trim(f"{title} ({len(vs)})", 256), "description": "\n".join(pages[page]),
+                        "color": DC_GREY, "footer": {"text": f"{name} · page {page + 1} of {len(pages)}"}}]}
+    if len(pages) > 1:
+        body["components"] = _components([
+            _btn("◀️", "Back", f"b:{view}:{slug}:{page - 1}:p", disabled=page == 0),
+            _btn("▶️", "Next", f"b:{view}:{slug}:{page + 1}:p", disabled=page == len(pages) - 1)])
+    return body
+
+
+def board_button(arg, inter_id, token, user):
+    """Answer a board button. Over REST, so it needs nothing from discord.py.
+    arg: "<view>:<board>:<page>[:p]"; p = a page turn (edits the same list)."""
+    parts = arg.split(":")
+    view, slug, page = (parts + ["", "", ""])[:3]
+    turned = parts[3:] == ["p"]
+    cfg = load_config()
+    if view == "check":
+        paused = set(cfg.get("paused_urls", []))
+        urls = [u for u in cfg.get("urls", []) if board_of(cfg, u) and _slug(board_of(cfg, u)) == slug and u not in paused]
+        if urls:
+            start_manual_check(urls, source=f"Discord board by {user}")
+        body = {"content": "⟳ Checking now. The board updates when it's done." if urls else "Every address on this board is paused."}
+    else:
+        body = board_list(cfg, view, slug, int(page) if page.isdigit() else 0)
+    if not turned:
+        body["flags"] = 64                                # only the person who clicked sees it
+    _, err = _dc_request("POST", f"{DISCORD_API}/interactions/{inter_id}/{token}/callback",
+                         {"type": 7 if turned else 4, "data": body}, give_up_over=2)
+    if err:
+        add_log("WARN", f"Board button '{view}' failed: {err}")
+
+
+# ── Names from other webmon modules ──────────────────────────────
+# Imported at the BOTTOM on purpose (see webmon/__init__.py).
+from webmon.core import (  # noqa: E402
+    _safe, add_log, BOARD_FILE, DC_AMBER, DC_GREEN, DC_GREY, DC_RED, load_config, nickname_for,
+    read_version, url_to_filename,
+)
+from webmon.engine import card_records, start_manual_check  # noqa: E402
+from webmon.records import _alnum, flag, ITEM_STYLE, record_facts  # noqa: E402
+from webmon.discord_out import (  # noqa: E402
+    _bot_can_post, _btn, _components, _dc_enabled, _dc_hook, _dc_is_forum, _dc_load_rt, _dc_lock,
+    _dc_request, _dc_save_rt, _dc_screenshot_files, _epoch, _footer, _md, _now_epoch, _rel,
+    _site_thread, _trim, _utc_iso, dc_send, DC_SILENT, push_text,
+)
+from webmon.deadlines import DISCORD_API  # noqa: E402
+from webmon.discord_channels import (  # noqa: E402
+    _bot_can_manage, _bot_headers, _category, _guild_id, _perm_hint, _slug, dc_send_group_copy,
+    GROUP_CATEGORY,
+)
+from webmon.race import claims_log  # noqa: E402

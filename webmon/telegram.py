@@ -153,12 +153,12 @@ def _tg_items(diff, items):
     return out
 
 
-def format_diff_for_telegram(name, url, diff, items=None):
+def format_diff_for_telegram(name, url, diff, items=None, headline=None):
     """2.7.6: tidy Telegram alert. The first line (the notification) is the
     site, the type of alert and the names; then one short block per victim;
     the address last. No timestamp (Telegram shows the time)."""
     if items:
-        head = _tg_escape(push_text(change_headline(name, items)))
+        head = _tg_escape(push_text(headline or change_headline(name, items)))
         lines = [head, ""] + _tg_items(diff, items)
     else:
         n_add, n_rem = len(diff.get("added") or []), len(diff.get("removed") or [])
@@ -274,13 +274,13 @@ def notify_ha_webhook(cfg, url, hits, test=False, reason="keyword_match", diff=N
         return False, str(e)
 
 
-def notify_change(cfg, url, diff, items=None):
+def notify_change(cfg, url, diff, items=None, headline=None):
     """Send screenshot + named change text to Telegram. items (2.6.4): the
     victim-by-victim view from describe_change, so lines come with names."""
     # 2.7.6: the text first (that's the notification), then the screenshot
     # silently under it, so one change makes one ping.
     name = nickname_for(cfg, url)
-    ok, detail = send_telegram(cfg, format_diff_for_telegram(name, url, diff, items))
+    ok, detail = send_telegram(cfg, format_diff_for_telegram(name, url, diff, items, headline))
     if cfg.get("telegram_screenshots", True):
         _, pdetail = send_telegram_photo(cfg, f"📷 {_tg_escape(name)}", url, silent=True)
     return ok, detail

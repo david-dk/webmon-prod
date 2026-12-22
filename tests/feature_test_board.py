@@ -1,0 +1,225 @@
+"""2.8: the 2027 live board, batch alerts, big-batch keywords and card timers. No network.
+
+    python3 tests/feature_test_board.py
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+tmp = tempfile.mkdtemp(prefix="wmb-")
+os.environ.update(WEBMON_CONFIG=f"{tmp}/cfg.json", WEBMON_STATE=f"{tmp}/state.json",
+                  WEBMON_SNAPSHOTS=f"{tmp}/snaps", WEBMON_AUTOSTART="0", WEBMON_ENV="prod")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import requests  # noqa: E402
+
+ONION = "http://io5eso7g5lblpq5jq5qyfsqvt45s7t3hsvw2k3wj7rm6ftekn6fadgqd.onion/"
+CLEAR = "http://2027-dataleaks.at/"
+PAGES, CALLS, DELETED = {}, [], set()
+IDS = iter(range(100, 10_000))
+THREADS_OK = [True]
+
+
+def card(name, tail, text="Exposed files include staff records and invoices."):
+    tails = "".join(f"<div class='meta'>{t}</div>" for t in tail.split("|"))
+    return (f"<div class='card'><h3><span>&gt;</span> <a>{name}</a></h3><p class='desc'>{text}</p>"
+            f"<a class='more'>Show more</a>{tails}</div>")
+
+
+def page(cards):
+    return ("<html><body><h1>DATA LEAKS</h1><div class='grid'>" + "".join(card(*c) for c in cards)
+            + "</div></body></html>")
+
+
+class R:
+    def __init__(s, text="", body=None, code=200):
+        s.status_code = code; s._b = body if body is not None else {}
+        s.text = text or json.dumps(s._b); s.content = s.text.encode(); s.headers = {}
+
+    def json(s): return s._b
+    def raise_for_status(s): pass
+
+
+def fake(m, u, **kw):
+    if u in PAGES:
+        if PAGES[u] is None:
+            raise OSError("site down")
+        return R(text=PAGES[u])
+    body = kw.get("json") or kw.get("data") or {}
+    if kw.get("files") and "payload_json" in kw["files"]:
+        body = json.loads(kw["files"]["payload_json"][1])
+    CALLS.append((m, u, body))
+    if "telegram" in u:
+        return R(body={"ok": True, "result": {}})
+    if u.endswith("/channels") and m == "GET":
+        return R(body=[])
+    if any(f"/channels/{d}" in u for d in DELETED):
+        return R(body={"message": "Unknown Channel", "code": 10003}, code=404)
+    if u.endswith("/threads") and not THREADS_OK[0]:
+        return R(body={"message": "Missing Permissions", "code": 50013}, code=403)
+    ch = re.search(r"/channels/(\d+)/messages", u)
+    return R(body={"id": str(next(IDS)), "channel_id": ch.group(1) if ch else "55", "token": "tok", "name": body.get("name", "x")})
+
+
+requests.request = fake
+requests.get = lambda u, **k: fake("GET", u, **k)
+requests.post = lambda u, **k: fake("POST", u, **k)
+
+
+class CP:
+    stdout = "active\n"; returncode = 0
+
+
+subprocess.run = lambda *a, **k: CP()
+import webmon_gui  # noqa: E402,F401
+from webmon import board, core, engine  # noqa: E402
+from webmon.discord_bot import _bot  # noqa: E402
+
+_save = engine.save_snapshot
+engine.save_snapshot = lambda url, html, cfg, do_screenshot=True: _save(url, html, cfg, do_screenshot=False)   # no browser
+
+fails = []
+
+
+def check(name, ok, info=""):
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"   {info}"))
+    if not ok:
+        fails.append(name)
+
+
+cfg = core.load_config()
+cfg.update({"urls": [ONION, CLEAR], "nicknames": {ONION: "2027 Dataleaks", CLEAR: "2027 clearnet"},
+            "sites": {ONION: {"group": "2027 Dataleaks"}, CLEAR: {"group": "2027 Dataleaks"}}, "use_browser": False,
+            "keyword_alerts_enabled": True, "keywords": ["zebra dental"], "keyword_chat_id": "9",
+            "telegram_enabled": True, "telegram_bot_token": "1:x", "telegram_chat_id": "5",
+            "discord_enabled": True, "discord_webhook_url": "https://discord.com/api/webhooks/1/x",
+            "discord_bot_enabled": True, "discord_bot_token": "a.b.c", "discord_bot_guild_id": "7",
+            "discord_group_channels": True, "discord_screenshots": False})
+core.save_config(cfg); cfg = core.load_config(); state = {}
+_bot["status"] = "online"
+
+# ── Timers ──
+t = engine.card_time_left
+check("'42h left' is 42 to 43 hours", t("42h left") == (42 * 3600, 43 * 3600))
+check("'2d 4h left' and clocks are read", t("2d 4h left") == (187200, 190800) and t("unlocks in 23:57:54") == (86274, 86275))
+check("times that count up aren't deadlines", not any(map(t, ["Published 26h ago", "-5h left", "213 downloads", "overdue 3h", "15k files left"])))
+
+# ── Baseline: old victims aren't new ──
+OLD = [("Golden Steps ABA", "42h left"), ("PsychPlus", "90h left"), ("Everlight Radiology", "PUBLISHED|213 downloads"),
+       ("Latrobe Health", "PUBLISHED|160 downloads", "Records from Victoria, Australia."), ("Tonkin", "12h left")]
+PAGES[ONION] = PAGES[CLEAR] = page(OLD)
+engine._check_one(ONION, cfg, state)
+made = [c for c in CALLS if c[0] == "POST" and c[1].endswith("/guilds/7/channels") and "2027-board" in c[2].get("name", "")]
+check("#2027-board is made once", len(made) == 1)
+engine._check_one(CLEAR, cfg, state)
+check("...and shared by both addresses", len([c for c in CALLS if "2027-board" in str(c[2].get("name", ""))]) == 1)
+b = board.build_board(cfg, "2027", state)
+check("both addresses' victims counted once", "**5** listed" in b["description"], b["description"])
+check("victims already there aren't new", "**0** in 24h" in b["description"], b["description"])
+check("published + timers counted", "**3** counting down" in b["description"] and "**2** published" in b["description"], b["description"])
+nxt = next(f for f in b["fields"] if "Publishing next" in f["name"])["value"]
+check("soonest first", nxt.index("Tonkin") < nxt.index("Golden Steps") < nxt.index("PsychPlus"), nxt)
+
+# ── Quiet tick: same page, timer an hour on ──
+CALLS.clear()
+PAGES[ONION] = page([(n, "41h left" if x == "42h left" else x, *r) for n, x, *r in OLD])
+engine._check_one(ONION, cfg, state)
+check("a ticking timer alerts nobody", not [c for c in CALLS if "telegram" in c[1] or "/webhooks/" in c[1]], CALLS)
+check("...but the board is edited in place", [c[0] for c in CALLS if "/messages/" in c[1]] == ["PATCH"], CALLS)
+
+# ── A big drop: 60 new, keyword at number 58 ──
+new = [(f"Company {i:02d} Holdings", "70h left") for i in range(1, 58)]
+new += [("Zebra Dental", "72h left"), ("wattle.com.au", "30h left"), ("Northwind", "22h left")]
+CALLS.clear()
+PAGES[ONION] = page(new + OLD)
+engine._check_one(ONION, cfg, state)
+kw = [c for c in CALLS if "telegram" in c[1] and "KEYWORD MATCH" in str(c[2].get("text"))]
+check("keyword at entry 58 of 60 is caught", len(kw) == 1)
+loud = [c for c in CALLS if c[0] == "POST" and c[2].get("content", "").startswith("🆕") and not c[2].get("flags")]
+check("one message per channel (main + group)", len(loud) == 2, [c[2].get("content") for c in loud])
+head = loud[0][2]["content"]
+check("headline", head == "🆕 2027 · 60 new · 1 keyword match · 1 AU · first publishes in 22h", head)
+desc = loud[0][2]["embeds"][0]["description"]
+check("keyword first, then AU, then soonest", desc.index("Zebra") < desc.index("wattle") < desc.index("Northwind") < desc.index("Company"))
+th = [i for i, c in enumerate(CALLS) if c[1].endswith("/threads")]
+check("one thread, under the group's copy", len(th) == 1)
+full = [c for c in CALLS[th[0] + 1:] if "Full list" in str(c[2])]
+txt = "\n".join(e["description"] for c in full for e in c[2]["embeds"])
+check("every victim is in the thread", all(n[0].replace("_", "\\_") in txt for n in new), len(txt))
+check("the thread is silent and within limits", all(c[2]["flags"] == 4096 and len(c[2]["embeds"][0]["description"]) <= 4096 for c in full))
+tg = [c for c in CALLS if "telegram" in c[1] and "2027 · 60 new" in str(c[2].get("text"))]
+check("Telegram: one message, same headline", len(tg) == 1 and len(tg[0][2]["text"]) < 4096)
+b = [c for c in CALLS if c[0] == "PATCH" and "/messages/" in c[1]][-1][2]["embeds"][0]
+size = len(b["title"]) + len(b["description"]) + len(b["footer"]["text"]) + sum(len(f["name"]) + len(f["value"]) for f in b["fields"])
+check("board within Discord's limits", size <= 6000 and all(0 < len(f["value"]) <= 1024 for f in b["fields"]), size)
+check("board counts the drop", "**65** listed" in b["description"] and "**60** in 24h" in b["description"], b["description"])
+CALLS.clear()
+PAGES[CLEAR] = page(new + OLD)
+engine._check_one(CLEAR, cfg, state)
+check("the same drop on the clearnet copy isn't alerted again", not [c for c in CALLS if str(c[2].get("content", "")).startswith("🆕")])
+check("...or counted twice", "**65** listed" in board.build_board(cfg, "2027", state)["description"])
+
+# ── Buttons ──
+def press(arg):
+    CALLS.clear()
+    board.board_button(arg, "1", "tok", "dk")
+    return next(c[2] for c in CALLS if c[1].endswith("/callback"))
+
+
+r = press("all:2027:0")
+check("All victims: private, paged", r["type"] == 4 and r["data"]["flags"] == 64 and "page 1 of 3" in str(r["data"]), str(r)[:200])
+r = press("all:2027:1:p")
+check("Next turns the page in place", r["type"] == 7 and "page 2 of 3" in str(r["data"]))
+r = press("home:2027:0")
+check("Australia lists .au and named-in-text", "wattle" in str(r) and "Latrobe" in str(r) and "Northwind" not in str(r), str(r)[:300])
+check("an unknown board answers politely", "isn't in webmon" in str(press("all:gone:0")))
+
+# ── Published, small change, removal ──
+CALLS.clear()
+state_new = [(n, "PUBLISHED|0 downloads" if n == "Northwind" else x) for n, x in new]
+PAGES[ONION] = page(state_new + OLD)
+engine._check_one(ONION, cfg, state)
+heads = [c[2].get("content", "") for c in CALLS if "Northwind" in str(c[2].get("content", ""))]
+check("one victim published: the usual alert, no batch", heads and all("Published" in h for h in heads), heads)
+from webmon.deadlines import add_deadline  # noqa: E402
+d, need = add_deadline(ONION, "Tonkin · Exposed files include staff records and invoices.")
+check("⏰ knows the deadline without asking", d is not None and abs(d["due"] - time.time() - 12 * 3600) < 4000, need)
+gone = [o for o in OLD if o[0] != "PsychPlus"]
+PAGES[ONION] = page(state_new + gone)
+engine._check_one(ONION, cfg, state)
+check("still listed while the other address has it", "**65** listed" in board.build_board(cfg, "2027", state)["description"])
+PAGES[CLEAR] = page(state_new + gone)
+engine._check_one(CLEAR, cfg, state)
+dsc = board.build_board(cfg, "2027", state)["description"]
+check("removed once every address drops it", "**64** listed" in dsc and "**1** removed" in dsc, dsc)
+
+# ── Things going wrong ──
+PAGES[CLEAR] = None
+CALLS.clear()
+engine._check_one(CLEAR, cfg, state)
+b = [c for c in CALLS if c[0] == "PATCH" and "/messages/" in c[1]][-1][2]["embeds"][0]["description"]
+check("a down address shows red, victims stay", "🔴 Clearnet" in b and "🟢 Onion" in b and "**64** listed" in b, b)
+ent = core.json.load(open(core.DISCORD_STATE_FILE))["boards"]["2027"]
+DELETED.add(ent["channel_id"])
+CALLS.clear()
+engine._check_one(ONION, cfg, state)
+check("a deleted board channel is made again", core.json.load(open(core.DISCORD_STATE_FILE))["boards"]["2027"]["channel_id"] != ent["channel_id"])
+THREADS_OK[0] = False
+CALLS.clear()
+more = [(f"Second Drop {i} Pty", "50h left") for i in range(6)]
+PAGES[ONION] = page(more + state_new + gone)
+engine._check_one(ONION, cfg, state)
+check("no thread permission: list posted silently under the alert",
+      any("Full list" in str(c[2]) and c[2].get("flags") == 4096 for c in CALLS))
+_bot["status"] = "offline"
+cfg["discord_bot_enabled"] = False
+CALLS.clear()
+PAGES[ONION] = page([(f"Third Drop {i} Pty", "50h left") for i in range(6)] + more + state_new + gone)
+engine._check_one(ONION, cfg, state)
+check("no bot: batch alert still goes out by webhook", any("6 new" in str(c[2].get("content")) for c in CALLS))
+
+print(f"\n{'ALL PASS' if not fails else str(len(fails)) + ' FAILED: ' + ', '.join(fails)}")
+sys.exit(bool(fails))

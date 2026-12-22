@@ -180,7 +180,7 @@ def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
     if existing and not due:
         return existing, None
     if not due:
-        due = parse_deadline(block, _epoch(seen_iso) if seen_iso else None)
+        due = parse_deadline(block, _epoch(seen_iso) if seen_iso else None) or board_due(cfg, url, block)
     if not due:
         return None, "need_date"
     left = due - _now_epoch()
@@ -425,3 +425,4 @@ from webmon.discord_channels import (
     ensure_country_channels, iconed, sync_group_channels, sync_thread_titles,
 )  # noqa: E402
 from webmon.brief import ensure_feature_channels, maybe_send_brief  # noqa: E402
+from webmon.board import board_due  # noqa: E402

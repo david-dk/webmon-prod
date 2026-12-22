@@ -464,6 +464,8 @@ def _build_bot():
                     return await inter.response.send_message("That site isn't in webmon any more.", ephemeral=True)
                 start_manual_check([url], source=f"Discord button by {inter.user}")
                 await inter.response.send_message(f"⟳ Checking **{_md(nickname_for(load_config(), url))}** now.", ephemeral=True)
+            elif act == "b":          # 2.8: live board buttons (answered over REST, see board.py)
+                await asyncio.to_thread(board_button, arg, str(inter.id), inter.token, str(inter.user))
             elif act == "u":
                 remove_deadline(arg, by=str(inter.user))
                 await inter.response.send_message(f"🗑️ {inter.user.mention} stopped tracking this deadline.")
@@ -682,4 +684,5 @@ from webmon.rlive import (
     _rl_list, _v, rl_enabled, rl_get, rl_group, rl_interval, rl_search, rl_victim_line,
 )  # noqa: E402
 from webmon.brief import build_brief  # noqa: E402
+from webmon.board import board_button  # noqa: E402
 from webmon.race import build_race_board  # noqa: E402

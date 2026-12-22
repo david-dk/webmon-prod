@@ -250,6 +250,19 @@ screenshot and victim crops follow in a second, silent message right under the
 alert, so the notification has no picture. To put pictures back inside the
 alert, set `"discord_images_below": false` in the config file.
 
+## Live board and batch alerts for 2027 (2.8)
+
+With the bot on, webmon makes **#2027-board** on the next check of either 2027
+address and edits its one message after every check. Buttons under it list
+New, Publishing soon, Australia and All victims (only you see the list), and
+**Check now** runs a check. Mute the channel if you like: it never pings.
+
+When 5 or more victims land in one check you get one message, with the full
+list in a silent thread under it.
+
+Settings, in the config file: `discord_boards` (on/off), `discord_batch_min`
+(5; 0 = off), `discord_board_country` (AU).
+
 ## What each alert looks like
 
 - **Change alert** (green, or amber for removals only): nickname, `+N new · -N removed`, a diff block, the URL, when the previous change was, and a screenshot preview. The full-page PNG is attached when it fits. Each new victim gets its own card (up to 9). Cards that contain a watched keyword are red. Long diffs come with a `changes.txt` attachment.

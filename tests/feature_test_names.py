@@ -56,7 +56,7 @@ check("a real name is not noise", _is_noise_block("12 Tribes Holdings"), False)
 check("old snapshot's total and countdown don't show as removed",
       compute_change(["5 entries held · 1 GB under seal", "unlocks in 23:57:54", "Alpha"],
                      ["6 entries held · 2 GB under seal", "unlocks in 23:01:02", "Alpha", "Beta"]),
-      {"added": ["Beta"], "removed": [], "truncated": False})
+      {"added": ["Beta"], "removed": [], "truncated": False, "added_all": ["Beta"], "removed_all": []})
 
 check("description is not a victim", bool(_DESCRIPTOR_RE.match("Provider of insurance and financial services")), True)
 check("'A trade association.' too", bool(_DESCRIPTOR_RE.match("A trade association.")), True)

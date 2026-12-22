@@ -14,6 +14,7 @@ Modules:
   discord_bot       the optional discord.py bot: commands and buttons
   brief             2.6 morning brief
   race              2.6 head start (webmon vs ransomware.live), claims log
+  board             2.8 live board for one group (#2027-board) and batch alerts
   web               Flask dashboard, routes, in-app updater, main()
 """
 
