@@ -71,6 +71,7 @@ and `.env` isn't tracked by git, so updates never touch them.
 | `brief` | the morning brief |
 | `race` | head start (webmon vs ransomware.live), claims log |
 | `board` | live board for one group (#2027-board), batch alerts |
+| `backup` | a second address for a site, checked when the first fails |
 | `moves` | change a site's address, keeping its settings and history |
 | `web` | Flask dashboard and routes, in-app updater |
 
@@ -78,7 +79,8 @@ and `.env` isn't tracked by git, so updates never touch them.
 scenario (nothing is sent anywhere) and fails if any step errors.
 `python3 tests/feature_test_brief_race.py` checks the brief and head start,
 `python3 tests/feature_test_board.py` the live board and batch alerts,
-`python3 tests/feature_test_moves.py` changing a site's address.
+`python3 tests/feature_test_moves.py` changing a site's address,
+`python3 tests/feature_test_backup.py` main and backup addresses.
 
 ## Settings (`.env`)
 

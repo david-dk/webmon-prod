@@ -4,7 +4,6 @@ Split out of webmon_gui.py in 2.5.0: the code was moved, not changed.
 """
 
 import os
-import shutil
 import subprocess
 import threading
 import time
@@ -181,6 +180,9 @@ def add_url():
         return jsonify({"ok": False, "error": "Empty URL"})
     if url in cfg["urls"]:
         return jsonify({"ok": False, "error": "URL already exists"})
+    if url in all_addresses(cfg):
+        return jsonify({"ok": False, "error": "That address is already the backup of another site"})
+    forget_files(url)          # 2.10: copies left over from a site removed earlier
     cfg["urls"].append(url)
     if nickname:
         cfg.setdefault("nicknames", {})[url] = nickname
@@ -215,6 +217,7 @@ def remove_url():
     idx = data.get("index", -1)
     if 0 <= idx < len(cfg["urls"]):
         removed = cfg["urls"].pop(idx)
+        backup = backup_of(cfg, removed)
         cfg.get("nicknames", {}).pop(removed, None)
         # dev 1.39: also drop the per-site overrides, so a removed site doesn't
         # leave orphaned api_url/priority settings behind in the config.
@@ -225,7 +228,9 @@ def remove_url():
         state = load_state()
         state.pop(removed, None)
         save_state(state)
-        shutil.rmtree(shot_history_dir(removed), ignore_errors=True)
+        forget_files(removed)
+        if backup:
+            forget_files(backup)
         add_log("INFO", f"Site removed: {removed}")
         if cfg.get("discord_group_channels"):
             _in_background(sync_group_channels)
@@ -237,6 +242,14 @@ def edit_url():
     """2.9: change a site's address, keeping its settings and history."""
     data = request.json or {}
     ok, msg = change_url(data.get("url"), data.get("new_url"))
+    return jsonify({"ok": True, "note": msg} if ok else {"ok": False, "error": msg})
+
+
+@app.route("/api/site_backup", methods=["POST"])
+def site_backup():
+    """2.10: set, change or ("") clear a site's backup address."""
+    data = request.json or {}
+    ok, msg = set_backup(data.get("url"), data.get("backup_url"))
     return jsonify({"ok": True, "note": msg} if ok else {"ok": False, "error": msg})
 
 
@@ -739,7 +752,8 @@ from webmon.engine import (
     set_paused, set_priority, shot_history_dir, start_manual_check, start_monitor,
     stop_monitor,
 )  # noqa: E402
-from webmon.moves import change_url  # noqa: E402
+from webmon.backup import all_addresses, backup_of, set_backup  # noqa: E402
+from webmon.moves import change_url, forget_files  # noqa: E402
 from webmon.telegram import (
     _tg_escape, notify_ha_webhook, send_telegram,
 )  # noqa: E402

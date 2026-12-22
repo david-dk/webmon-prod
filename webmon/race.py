@@ -146,7 +146,7 @@ def webmon_first_seen(state, cfg, e):
     if best:
         return best
     for u in cfg.get("urls", []):
-        if _matches(load_text_snapshot(u), name, dom):
+        if any(_matches(load_text_snapshot(a), name, dom) for a in (u, backup_of(cfg, u)) if a):
             return ("baseline", nickname_for(cfg, u))
     return None
 
@@ -418,6 +418,7 @@ def update_race_board(cfg=None):
 from webmon.core import (  # noqa: E402
     _safe, add_log, load_config, load_state, nickname_for, url_to_filename,
 )
+from webmon.backup import backup_of  # noqa: E402
 from webmon.engine import load_text_snapshot  # noqa: E402
 from webmon.discord_out import (  # noqa: E402
     _epoch, _dc_enabled, _dc_hook, _dc_load_rt, _dc_lock, _dc_request, _dc_save_rt, _fmt_duration, _md,

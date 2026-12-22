@@ -215,11 +215,12 @@ def render_page(url, cfg, screenshot_path=None):
             browser.close()
 
 
-def save_snapshot(url, html, cfg, do_screenshot=True):
+def save_snapshot(url, html, cfg, do_screenshot=True, shot=None):
     """Save HTML, extracted text, and (optionally) a screenshot for a URL.
 
     do_screenshot=False when the caller already rendered the page in the
     browser this cycle, so we don't launch a second browser pass.
+    shot: where the screenshot goes (a backup address uses the site's own).
     """
     fname = url_to_filename(url)
     # Save HTML
@@ -236,7 +237,7 @@ def save_snapshot(url, html, cfg, do_screenshot=True):
     # to shoot, so never launch a browser for them.
     if do_screenshot and not cfg.get("api_url"):
         try:
-            render_page(url, cfg, screenshot_path=os.path.join(SNAPSHOT_DIR, fname + ".png"))
+            render_page(url, cfg, screenshot_path=shot or os.path.join(SNAPSHOT_DIR, fname + ".png"))
             add_log("INFO", f"Screenshot saved for {nickname_label(url)}")
         except Exception as e:
             add_log("WARN", f"Screenshot failed (HTML still saved): {e}")
@@ -1089,14 +1090,16 @@ def detect_seizure(cfg, old_blocks, new_blocks):
 # SHARED CHECK LOGIC (used by loop + manual check + Discord bot)
 # ─────────────────────────────────────────────
 
-def process_url(url, cfg, state, manual=False):
-    """Check one URL, update its state entry in place. Returns short status."""
+def process_url(url, cfg, state, manual=False, addr=None):
+    """Check one URL, update its state entry in place. Returns short status.
+    addr: the address to read when it isn't the site's own (its backup, 2.10)."""
+    addr = addr or url
     tag = "[Manual] " if manual else ""
     label = nickname_for(cfg, url)
     add_log("INFO", f"{tag}Checking: {label}")
 
-    old_html = load_snapshot(url)
-    scfg = effective_cfg(cfg, url)   # global config + this site's overrides
+    old_html = load_snapshot(addr)
+    scfg = address_cfg(cfg, url, addr)   # global config + this site's overrides
 
     # Reliability: figure out how many content blocks a fully-loaded page should
     # have (based on the last good snapshot, plus an optional floor), then retry
@@ -1132,14 +1135,14 @@ def process_url(url, cfg, state, manual=False):
         rendered = False
         if scfg.get("use_browser", True):
             try:
-                html = render_page(url, scfg, screenshot_path=shot)
+                html = render_page(addr, scfg, screenshot_path=shot)
                 rendered = True
             except Exception as e:
                 add_log("WARN", f"Browser render failed for {label} "
                                 f"(attempt {attempt}/{attempts}): {e} - using plain fetch")
-                html = fetch_url(url, scfg)
+                html = fetch_url(addr, scfg)
         else:
-            html = fetch_url(url, scfg)
+            html = fetch_url(addr, scfg)
 
         # 1.2: first time a known layout is seen (new site added in the GUI),
         # pick up its profile so retries and the floor apply to this check.
@@ -1160,7 +1163,7 @@ def process_url(url, cfg, state, manual=False):
             break
         add_log("INFO", f"{label}: page only partly loaded ({got} of ~{expected} expected) "
                         f"on attempt {attempt}/{attempts} - waiting, then retrying…")
-        if scfg.get("new_circuit_between_attempts") and is_onion(url):
+        if scfg.get("new_circuit_between_attempts") and is_onion(addr):
             if tor_new_circuit(scfg):
                 add_log("INFO", f"{label}: switched to a fresh Tor circuit for the next try")
         time.sleep(max(0, int(scfg.get("render_retry_delay_ms", 5000))) / 1000)
@@ -1212,16 +1215,32 @@ def process_url(url, cfg, state, manual=False):
         _safe(debug_record, cfg, scfg, url, "baseline", old_html, html,
               note=f"format {prev.get('fmt')} -> {fmt}; old blocks shown in the NEW format")
         _safe(debug_event, cfg, url, "rebaseline", old_fmt=prev.get("fmt"), fmt=fmt, items=got)
-        save_snapshot(url, html, scfg, do_screenshot=not rendered)
-        state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline"}
+        save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
+        state[url] = {**prev, "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now, "status": "baseline"}
         add_log("INFO", f"{label}: how this site is read has changed, so a fresh baseline "
                         f"was stored without alerting ({got} items)")
         return "baseline"
 
-    if not prev or "hash" not in prev:
-        save_snapshot(url, html, scfg, do_screenshot=not rendered)
+    # 2.10: the site's other address (or the one it had before an edit) already
+    # named its victims. A first look at this one alerts only the ones it adds.
+    known = known_text(cfg, url, addr, prev)
+    first = None
+    if known and not prev.get("hash"):
+        n_known, n_new, fresh = first_look(html, scfg, addr, known)
+        if not n_known and addr != url:
+            raise RuntimeError("the backup loaded but lists none of the victims already known")
+        # More strangers than known victims: a longer list or another page, not news.
+        first = fresh if n_new <= n_known else None
+        add_log("INFO", f"{label}: first look at {addr}: {n_known} already known, {n_new} not"
+                        + ("" if first or not n_new else " (too many to be new, so not alerted)"))
+
+    if not prev.get("hash") and not first:
+        save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
         state[url] = {
-            "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline",
+            **prev,
+            "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now, "status": "baseline",
+            # 2.10: nothing to check this first load against, so the next one confirms it
+            "unconfirmed": not known,
             "history": prev.get("history", []),
             "last_diff": prev.get("last_diff"),
             "last_changed": prev.get("last_changed"),
@@ -1232,16 +1251,44 @@ def process_url(url, cfg, state, manual=False):
         add_log("INFO", f"Baseline stored for {label} (hash: {h[:12]}…)")
         return "baseline"
 
-    if prev["hash"] != h:
+    unconfirmed = prev.get("unconfirmed")
+    prev = {k: v for k, v in prev.items() if k != "unconfirmed"}
+
+    if first or prev["hash"] != h:
+        if first:
+            old_html = None
         old_blocks = content_blocks(old_html, scfg) if old_html else []
         new_blocks = content_blocks(html, scfg)
-        diff = compute_change(old_blocks, new_blocks)
+        diff = compute_change([], first) if first else compute_change(old_blocks, new_blocks)
         added_all, removed_all = diff.pop("added_all"), diff.pop("removed_all")   # not kept in state
+
+        # 2.10: a site just added whose page is suddenly much longer on the second
+        # look had only partly loaded on the first. That isn't a batch of victims.
+        if unconfirmed and len(added_all) >= max(5, len(old_blocks) // 3):
+            save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
+            state[url] = {**prev, "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now,
+                          "status": "baseline"}
+            add_log("WARN", f"{label}: the first load after adding this site was incomplete "
+                            f"({len(old_blocks)} items, now {len(new_blocks)}), so a new baseline was "
+                            f"stored without alerting")
+            _safe(debug_record, cfg, scfg, url, "baseline", old_html, html, old_blocks, new_blocks,
+                  note="first load was incomplete")
+            return "baseline"
+
+        # 2.10: leave out what the site's other address already showed.
+        if known and not first:
+            a2, r2 = _safe(drop_known, url, addr, prev, old_html, html, scfg, added_all, removed_all,
+                           known) or (added_all, removed_all)
+            if (len(a2), len(r2)) != (len(added_all), len(removed_all)):
+                added_all, removed_all = a2, r2
+                diff = {"added": [_clip(b) for b in a2[:MAX_DIFF_BLOCKS]],
+                        "removed": [_clip(b) for b in r2[:MAX_DIFF_BLOCKS]],
+                        "truncated": max(len(a2), len(r2)) > MAX_DIFF_BLOCKS}
 
         # 2.4.1: entries that only slid onto the next page aren't "removed".
         if cfg.get("ignore_paged_out", True) and diff["removed"] and diff["added"]:
             full = {"added": [_clip(b) for b in added_all], "removed": [_clip(b) for b in removed_all]}
-            drop = set(_safe(paged_out_blocks, old_html, html, scfg, full, url) or [])
+            drop = set(_safe(paged_out_blocks, old_html, html, scfg, full, addr) or [])
             if drop:
                 removed_all = [b for b in removed_all if _clip(b) not in drop]
                 diff["paged_out"] = [b for b in diff["removed"] if b in drop]
@@ -1255,10 +1302,10 @@ def process_url(url, cfg, state, manual=False):
         # render-to-render reflow. Update the stored hash + snapshot so it
         # stops re-firing, but do NOT alert.
         if not diff["added"] and not diff["removed"]:
-            save_snapshot(url, html, scfg, do_screenshot=False)
+            save_snapshot(addr, html, scfg, do_screenshot=False)
             add_log("INFO", f"No real change for {label} (only page furniture shifted) - not alerting")
             _safe(debug_event, cfg, url, "furniture", blocks=len(new_blocks))
-            state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "ok"}
+            state[url] = {**prev, "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now, "status": "ok"}
             return "ok"
 
         # Collapse guard: the rendered content dropped to almost nothing while
@@ -1283,7 +1330,7 @@ def process_url(url, cfg, state, manual=False):
                       f"was skipped and the last good copy kept.", DC_GREY)
             return "error"
 
-        save_snapshot(url, html, scfg, do_screenshot=not rendered)
+        save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
         archive_screenshot(url, now)
 
         history = list(prev.get("history", []))
@@ -1358,7 +1405,7 @@ def process_url(url, cfg, state, manual=False):
         items = []
         if cfg.get("discord_smart_alerts", True):
             full = {**diff, "added": [_clip(b) for b in added_all], "removed": [_clip(b) for b in removed_all]}
-            items = _safe(describe_change, old_html, html, scfg, full, url, now) or []
+            items = _safe(describe_change, old_html, html, scfg, full, addr, now) or []
         # 2.8: a site with its own live board: note who is on the page (and their
         # timers) first, so the alert can say who is publishing and when.
         if scfg.get("board"):
@@ -1376,7 +1423,7 @@ def process_url(url, cfg, state, manual=False):
               record=os.path.basename(rec) if rec else None)
         state[url] = {
             **prev,   # 1.6: keep health / seizure bookkeeping across changes
-            "hash": h, "fmt": fmt, "last_checked": now, "last_changed": now,
+            "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now, "last_changed": now,
             "status": "changed", "last_diff": diff, "history": history,
             "keywords_fired": fired, "keyword_log": klog,
             "checks": prev.get("checks", []),
@@ -1408,7 +1455,7 @@ def process_url(url, cfg, state, manual=False):
     # No change
     add_log("INFO", f"No change: {label} (hash: {h[:12]}…)")
     _safe(debug_event, cfg, url, "no_change")
-    state[url] = {**prev, "last_checked": now, "status": "ok"}
+    state[url] = {**prev, "seen_at": now, "last_checked": now, "status": "ok"}
     return "ok"
 
 
@@ -1473,7 +1520,7 @@ def _check_one(url, cfg, state, manual=False):
             return "busy"
         try:
             _board_pages.pop(url, None)
-            result = process_url(url, cfg, state, manual=manual)
+            result = check_site(url, cfg, state, manual=manual)
             record_check(state, url, result != "error")
             page = _board_pages.pop(url, None)
             if page and result in ("ok", "baseline"):     # "changed" noted it before alerting
@@ -1619,6 +1666,7 @@ from webmon.core import (
     load_config, load_state, MAX_BLOCK_CHARS, MAX_DIFF_BLOCKS, nickname_for,
     save_config, save_state, SNAPSHOT_DIR, UPTIME_CHECKS, url_to_filename,
 )  # noqa: E402
+from webmon.backup import address_cfg, check_site, drop_known, first_look, known_text  # noqa: E402
 from webmon.telegram import (
     match_keywords, notify_change, notify_escalation, notify_ha_webhook,
 )  # noqa: E402

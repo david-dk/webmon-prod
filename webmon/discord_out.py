@@ -879,6 +879,8 @@ def build_status_embed(cfg, state):
                f"Checked {_rel(s.get('last_checked'))}", f"Changed {_rel(s.get('last_changed'), '-')}"]
         if new24:
             val.append(f"🆕 {new24} new in 24h")
+        if s.get("on_backup"):
+            val.append("↪️ On the backup address")
         if s.get("fail_streak"):
             val.append(f"⚠️ {s['fail_streak']} failed in a row")
         fields.append({"name": _trim(line, 256), "value": _trim("\n".join(val), 1024), "inline": True})

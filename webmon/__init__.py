@@ -15,6 +15,7 @@ Modules:
   brief             2.6 morning brief
   race              2.6 head start (webmon vs ransomware.live), claims log
   board             2.8 live board for one group (#2027-board) and batch alerts
+  backup            2.10 a second address, checked when the first one fails
   moves             2.9 change a site's address, keeping its data
   web               Flask dashboard, routes, in-app updater, main()
 """

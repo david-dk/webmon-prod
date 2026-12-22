@@ -108,6 +108,7 @@ body::after {
 .form-row { display: flex; gap: 12px; align-items: flex-end; }
 .form-row .form-group { flex: 1; margin-bottom: 0; }
 
+.btn:where(*) { color: var(--text); }
 .btn {
     padding: 10px 20px; border: 1px solid var(--border); border-radius: 4px;
     font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; letter-spacing: 2px;
@@ -1091,7 +1092,6 @@ const ICONS = {
     pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>',
     play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>',
     link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg>',
-    move: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/></svg>',
     trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
 };
 
@@ -1137,7 +1137,9 @@ function renderUrls() {
                 <div class="url-info" style="flex:1;">
                     ${nickHtml}
                     <div class="url-text">${escHtml(url)}</div>
+                    ${siteCfg(url).backup_url ? `<div class="url-text" style="color:var(--text-dim);">backup: ${escHtml(siteCfg(url).backup_url)}</div>` : ''}
                     <div class="url-meta">
+                        ${s.on_backup ? '<span class="url-status api" title="The main address failed, so this is read from the backup">on backup</span>' : ''}
                         ${(status === 'ok' || status === 'error') ? '' : `<span class="url-status ${status}">${status}</span>`}
                         ${prio ? '<span class="url-status priority" title="Every change escalates to the keyword channel + HA webhook">\ud83d\udea8 priority</span>' : ''}
                         ${isApi(url) ? '<span class="url-status api" title="Diffed from the site JSON API, not a rendered page">api</span>' : ''}
@@ -1148,8 +1150,7 @@ function renderUrls() {
                 ${uptimeHtml(s)}
                 <div class="url-actions">
                     <button class="btn btn-sm btn-nick" onclick="editNick(${i})" title="Set nickname" aria-label="Set nickname">${ICONS.pen}</button>
-                    <button class="btn btn-sm btn-nick" onclick="editUrl(${i})" title="Change address (keeps settings and history)" aria-label="Change address">${ICONS.move}</button>
-                    <button class="btn btn-sm btn-link" onclick="openRlLink(${i})" title="Link to a ransomware.live group" aria-label="Link to a ransomware.live group">${ICONS.link}</button>
+                    <button class="btn btn-sm btn-link" onclick="openRlLink(${i})" title="Main and backup address, ransomware.live group" aria-label="Edit addresses">${ICONS.link}</button>
                     <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" onclick="togglePriority(${i})" title="${prio ? 'Priority ON: every change escalates. Click to turn off' : 'Priority off. Click to escalate every change on this site'}" aria-label="${prio ? 'Turn priority off' : 'Turn priority on'}" aria-pressed="${prio}">${ICONS.bell}</button>
                     <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})" title="${paused ? 'Resume' : 'Pause'}" aria-label="${paused ? 'Resume' : 'Pause'}">${paused ? ICONS.play : ICONS.pause}</button>
                     <button class="btn btn-red btn-sm btn-del" onclick="removeUrl(${i})" title="Remove site" aria-label="Remove site">${ICONS.trash}</button>
@@ -1240,16 +1241,6 @@ async function editNick(index) {
     if (name === null) return;
     const data = await api('/api/nickname', 'POST', { url, nickname: name.trim() });
     if (data.ok) { toast('Nickname saved'); loadConfig(); }
-}
-
-// 2.9: the site moved. Settings, history and snapshots follow it.
-async function editUrl(index) {
-    const url = (CFG.urls || [])[index];
-    const to = prompt('New address for ' + (nick(url) || 'this site') + ' (settings and history are kept):', url);
-    if (to === null || !to.trim() || to.trim() === url) return;
-    const data = await api('/api/urls', 'PUT', { url, new_url: to.trim() });
-    if (data.ok) { toast(data.note || 'Address changed'); loadConfig(); }
-    else toast(data.error || 'Error', 'error');
 }
 
 async function togglePriority(index) {
@@ -1680,13 +1671,14 @@ async function rlShowUrls(elId, name, checkable) {
 function rlUrlList(g, checkable) {
     if (!g) return '';
     if (!g.urls.length) return '<div class="form-hint">ransomware.live lists no URLs for this group.</div>';
-    const mine = new Set((CFG.urls || []).map(u => { try { return new URL(u.includes('://') ? u : 'http://' + u).hostname.toLowerCase(); } catch (e) { return ''; } }));
+    const mine = new Set((CFG.urls || []).concat((CFG.urls || []).map(u => siteCfg(u).backup_url).filter(Boolean)).map(u => { try { return new URL(u.includes('://') ? u : 'http://' + u).hostname.toLowerCase(); } catch (e) { return ''; } }));
     return '<ul class="rl-urls">' + g.urls.map((x, j) => {
         const have = mine.has(x.host);
         const box = checkable ? `<input type="checkbox" data-rlu="${j}" ${have ? 'disabled' : (x.available ? 'checked' : '')}>` : '';
         return `<li>${box}<span class="dot ${x.available ? 'on' : ''}" title="${x.available ? 'online' : 'offline'} on ransomware.live"></span>
             <span style="flex:1;">${escHtml(x.url)}${x.type ? ` <span style="color:var(--text-dim);">· ${escHtml(x.type)}</span>` : ''}</span>
-            ${have ? '<span style="color:var(--green);">monitored</span>' : ''}</li>`;
+            ${have ? '<span style="color:var(--green);">monitored</span>' : ''}
+            ${checkable ? '' : `<button class="btn btn-sm" data-use="siteMain" data-j="${j}">MAIN</button><button class="btn btn-sm" data-use="siteBackup" data-j="${j}">BACKUP</button>`}</li>`;
     }).join('') + '</ul>';
 }
 function rlGroupInput(id, value) {
@@ -1700,29 +1692,75 @@ function openRlModal(title, html) {
     document.getElementById('modal').classList.add('open');
 }
 
+// 2.10: one place for a site's addresses (main, backup) and its ransomware.live group.
 async function openRlLink(i) {
     const url = (CFG.urls || [])[i];
-    if (!(await rlGroups())) return;
+    const rl = CFG.rlive_enabled && await rlGroups();
     const ln = RL_LINKS[url] || {};
     const manual = (siteCfg(url).rl_group || '');
-    openRlModal('LINK TO RANSOMWARE.LIVE', `
+    openRlModal('ADDRESSES', `
         <div class="form-hint" style="word-break:break-all;margin-bottom:12px;">${escHtml(nick(url) || url)}</div>
-        <div class="form-group"><label class="form-label">Group</label>${rlGroupInput('rlLinkIn', manual || ln.group)}</div>
-        <div class="form-hint">${ln.auto && ln.group ? 'Linked automatically: ransomware.live lists this URL for ' + escHtml(ln.group) + '.' : (manual ? 'Linked by hand.' : 'Not linked yet.')} Leave empty to go back to automatic.</div>
-        <div id="rlLinkUrls"></div>
-        <div class="btn-group"><button class="btn btn-green btn-sm" onclick="saveRlLink(${i})">SAVE</button>
+        <div class="form-group"><label class="form-label">Main address</label>
+            <input class="form-input" id="siteMain" autocomplete="off" placeholder="http://example.onion/"></div>
+        <div style="text-align:center;margin:8px 0;"><button class="btn btn-sm" onclick="swapAddr()">⇅ SWAP</button></div>
+        <div class="form-group"><label class="form-label">Backup address (optional)</label>
+            <input class="form-input" id="siteBackup" list="siteBackupList" autocomplete="off" placeholder="checked only when the main one fails">
+            <datalist id="siteBackupList">${(CFG.urls || []).filter(u => u !== url).map(u => `<option value="${escHtml(u).replace(/"/g, '&quot;')}">${escHtml(nick(u))}</option>`).join('')}</datalist></div>
+        <div class="form-hint" style="margin-bottom:14px;">History and settings are kept. If the backup is already a site in your list, the two become one.</div>
+        ${rl ? `<div class="form-group"><label class="form-label">ransomware.live group</label>${rlGroupInput('rlLinkIn', manual || ln.group)}</div>
+        <div class="form-hint">${ln.auto && ln.group ? 'Linked automatically.' : (manual ? 'Linked by hand.' : 'Not linked yet.')} Leave empty for automatic.</div>
+        <div id="rlLinkUrls"></div>` : ''}
+        <div class="btn-group" style="margin-top:14px;"><button class="btn btn-green btn-sm" id="addrSave">SAVE</button>
         <button class="btn btn-sm" onclick="closeModal()">CANCEL</button></div>`);
+    document.getElementById('siteMain').value = url;
+    document.getElementById('siteBackup').value = siteCfg(url).backup_url || '';
+    document.getElementById('addrSave').onclick = () => saveAddresses(url, manual || ln.group || '');
+    if (!rl) return;
     const inp = document.getElementById('rlLinkIn');
+    const el = document.getElementById('rlLinkUrls');
     const show = () => rlShowUrls('rlLinkUrls', inp.value, false);
+    el.onclick = e => {
+        const b = e.target.closest('[data-use]');
+        if (b) document.getElementById(b.dataset.use).value = RL_URLS[el.dataset.group][+b.dataset.j].url;
+    };
     inp.addEventListener('input', show); show();
 }
-async function saveRlLink(i) {
-    const url = (CFG.urls || [])[i];
-    const val = document.getElementById('rlLinkIn').value.trim();
-    if (val && !rlFind(val) && !confirm(val + ' isn\'t a group ransomware.live lists, so it can\'t be watched for new URLs. Save anyway?')) return;
-    const d = await api('/api/site_rlgroup', 'POST', { url, rl_group: rlFind(val) ? rlFind(val).name : val });
-    if (d.ok) { toast(val ? 'Linked to ' + val : 'Back to automatic'); closeModal(); loadConfig(); }
-    else toast(d.error || 'Error', 'error');
+function swapAddr() {
+    const a = document.getElementById('siteMain'), b = document.getElementById('siteBackup');
+    if (!b.value.trim()) { toast('Add a backup first', 'error'); return; }
+    [a.value, b.value] = [b.value, a.value];
+}
+async function saveAddresses(url, groupWas) {
+    const main = document.getElementById('siteMain').value.trim();
+    const backup = document.getElementById('siteBackup').value.trim();
+    const grp = document.getElementById('rlLinkIn');
+    const val = grp ? grp.value.trim() : groupWas;
+    if (!main) { toast('The main address is empty', 'error'); return; }
+    if (main === backup) { toast('Main and backup are the same', 'error'); return; }
+    if ((CFG.urls || []).includes(backup) && backup !== url
+        && !confirm((nick(backup) || backup) + ' is already a site in your list. Make it the backup of this one? The two become one site.')) return;
+    if (val !== groupWas && val && !rlFind(val) && !confirm(val + ' isn\'t a group ransomware.live lists, so it can\'t be watched for new URLs. Save anyway?')) return;
+    const notes = [];
+    const send = async (path, method, body) => {
+        const d = await api(path, method, body);
+        if (!d.ok) { toast(d.error || 'Error', 'error'); loadConfig(); return false; }
+        if (d.note) notes.push(d.note);
+        return true;
+    };
+    let now = siteCfg(url).backup_url || '';
+    // Making the backup the main one swaps them. Any other site used as a
+    // backup is folded in first, so it can then become the main address.
+    if (main !== url && main !== now && (CFG.urls || []).includes(main) && backup === url) {
+        if (!(await send('/api/site_backup', 'POST', { url, backup_url: main }))) return;
+        now = main;
+    }
+    if (main !== url) {
+        if (!(await send('/api/urls', 'PUT', { url, new_url: main }))) return;
+        if (now === main) now = url;
+    }
+    if (backup !== now && !(await send('/api/site_backup', 'POST', { url: main, backup_url: backup }))) return;
+    if (val !== groupWas && !(await send('/api/site_rlgroup', 'POST', { url: main, rl_group: rlFind(val) ? rlFind(val).name : val }))) return;
+    toast(notes.join('. ') || 'Saved'); closeModal(); loadConfig();
 }
 
 async function openRlPicker() {

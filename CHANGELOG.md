@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.10.0 (2026-12-22)
+
+One site can now have two addresses, a main and a backup (onion + clearnet).
+
+- The backup is checked only when the main address fails, and the main one is
+  tried first every time. Both share one row, history and Discord channel.
+- One message after the main address has failed 3 checks in a row (your
+  site-down setting) and the backup works, one when the main is back. The
+  site-down alert is sent only when both fail.
+- Victims are matched by name across the two, whatever the layout. Only ones
+  the other address hasn't shown are alerted.
+- If a backup loads but lists none of the known victims (a parked page, a login
+  wall), it counts as down.
+- The 🔗 button on a site now edits its main and backup address and its
+  ransomware.live group. Pick addresses from ransomware.live's list or type
+  them. SWAP trades the two. The ⇄ button is gone.
+- Choosing a site already in your list as the backup makes the two one site,
+  with both histories.
+- Fix (2.9.0): after an address change the new page was compared line by line
+  with the old address's page, so a different layout alerted every victim.
+- Fix: a site just added whose first load was incomplete alerted the rest on
+  the second check. That second load now replaces the baseline quietly (5 or
+  more new lines, and a third or more on top of what loaded first).
+- Fix: removing a site also deletes its saved pages and debug records.
+- New webmon/backup.py and tests/feature_test_backup.py.
+
 ## v2.9.0 (2026-12-22)
 
 - New: change a site's address (⇄ button on each site). The nickname, settings,

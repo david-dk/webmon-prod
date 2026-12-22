@@ -79,7 +79,7 @@ from webmon import board, core, engine  # noqa: E402
 from webmon.discord_bot import _bot  # noqa: E402
 
 _save = engine.save_snapshot
-engine.save_snapshot = lambda url, html, cfg, do_screenshot=True: _save(url, html, cfg, do_screenshot=False)   # no browser
+engine.save_snapshot = lambda url, html, cfg, do_screenshot=True, **k: _save(url, html, cfg, do_screenshot=False)   # no browser
 
 fails = []
 

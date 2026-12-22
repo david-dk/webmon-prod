@@ -123,7 +123,7 @@ check("old 'Stop tracking' button works", not deadlines.list_deadlines())
 
 # next checks
 SENT.clear(); FETCHED.clear()
-check("same page at the new address: no change", engine._check_one(NEW, cfg, state) == "ok" and not SENT)
+check("same victims at the new address: nothing sent", engine._check_one(NEW, cfg, state) == "baseline" and not SENT)
 check("new address is fetched", set(FETCHED) == {NEW})
 NAMES.append("Woodgrove Labs")
 check("next victim still alerts", engine._check_one(NEW, cfg, state) == "changed"
@@ -141,12 +141,9 @@ A2 = "http://api-old.test/list"
 cfg["urls"].append(A2)
 cfg["sites"][A2] = {"api_url": "http://api-old.test/api/v1?x=1", "api_format": "inc_list"}
 core.save_config(cfg)
-st = core.load_state(); st[A2] = {"fmt": engine.format_signature(core.effective_cfg(cfg, A2))}; core.save_state(st)
 r = put(A2, "http://api-new.test/list")
 cfg = core.load_config()
 check("API on the site's own host follows", cfg["sites"]["http://api-new.test/list"]["api_url"] == "http://api-new.test/api/v1?x=1" and not r["note"])
-check("and keeps its baseline", core.load_state()["http://api-new.test/list"]["fmt"]
-      == engine.format_signature(core.effective_cfg(cfg, "http://api-new.test/list")))
 cfg["sites"]["http://api-new.test/list"]["api_url"] = "http://separate.test/api"
 core.save_config(cfg)
 check("separate API address is pointed out", "separate.test" in put("http://api-new.test/list", "http://third.test/")["note"])
