@@ -208,7 +208,7 @@ def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
 def remove_deadline(dl_id_or_key, by="dashboard"):
     with _dl_lock:
         data = _dl_load()
-        gone = [d for d in data["deadlines"] if d.get("id") == dl_id_or_key or d.get("key") == dl_id_or_key]
+        gone = [d for d in data["deadlines"] if dl_id_or_key in (d.get("id"), d.get("key"), *(d.get("old_keys") or []))]
         data["deadlines"] = [d for d in data["deadlines"] if d not in gone]
         _dl_save(data)
     for d in gone:

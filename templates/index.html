@@ -1091,6 +1091,7 @@ const ICONS = {
     pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>',
     play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>',
     link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg>',
+    move: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/></svg>',
     trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
 };
 
@@ -1147,6 +1148,7 @@ function renderUrls() {
                 ${uptimeHtml(s)}
                 <div class="url-actions">
                     <button class="btn btn-sm btn-nick" onclick="editNick(${i})" title="Set nickname" aria-label="Set nickname">${ICONS.pen}</button>
+                    <button class="btn btn-sm btn-nick" onclick="editUrl(${i})" title="Change address (keeps settings and history)" aria-label="Change address">${ICONS.move}</button>
                     <button class="btn btn-sm btn-link" onclick="openRlLink(${i})" title="Link to a ransomware.live group" aria-label="Link to a ransomware.live group">${ICONS.link}</button>
                     <button class="btn btn-sm btn-prio ${prio ? 'btn-red' : ''}" onclick="togglePriority(${i})" title="${prio ? 'Priority ON: every change escalates. Click to turn off' : 'Priority off. Click to escalate every change on this site'}" aria-label="${prio ? 'Turn priority off' : 'Turn priority on'}" aria-pressed="${prio}">${ICONS.bell}</button>
                     <button class="btn btn-sm btn-pause ${paused ? 'btn-green' : 'btn-yellow'}" onclick="togglePause(${i})" title="${paused ? 'Resume' : 'Pause'}" aria-label="${paused ? 'Resume' : 'Pause'}">${paused ? ICONS.play : ICONS.pause}</button>
@@ -1238,6 +1240,16 @@ async function editNick(index) {
     if (name === null) return;
     const data = await api('/api/nickname', 'POST', { url, nickname: name.trim() });
     if (data.ok) { toast('Nickname saved'); loadConfig(); }
+}
+
+// 2.9: the site moved. Settings, history and snapshots follow it.
+async function editUrl(index) {
+    const url = (CFG.urls || [])[index];
+    const to = prompt('New address for ' + (nick(url) || 'this site') + ' (settings and history are kept):', url);
+    if (to === null || !to.trim() || to.trim() === url) return;
+    const data = await api('/api/urls', 'PUT', { url, new_url: to.trim() });
+    if (data.ok) { toast(data.note || 'Address changed'); loadConfig(); }
+    else toast(data.error || 'Error', 'error');
 }
 
 async function togglePriority(index) {

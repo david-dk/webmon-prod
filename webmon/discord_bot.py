@@ -389,10 +389,12 @@ def _build_bot():
 
     # ── 1.7: alert buttons + deadline commands ──
     def _url_by_hash(h):
-        for u in load_config().get("urls", []):
+        cfg = load_config()
+        for u in cfg.get("urls", []):
             if url_to_filename(u)[:12] == h:
                 return u
-        return None
+        u = (cfg.get("moved_urls") or {}).get(h)      # 2.9: the address was changed since
+        return u if u in cfg.get("urls", []) else None
 
     def _due_text(d):
         return f"<t:{d['due']}:F> (<t:{d['due']}:R>)"

@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.8.1"
+APP_VERSION = "2.9.0"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -61,6 +62,7 @@ DEFAULT_CONFIG = {
     "urls": [],
     "nicknames": {},        # { url: "Nickname" }  - additive, optional
     "paused_urls": [],       # [ url, ... ]          - additive, optional
+    "moved_urls": {},        # 2.9: { old url hash: new url }, for buttons on old Discord alerts
     "interval_seconds": 1800,
     "tor_proxy": "socks5h://127.0.0.1:9050",
     "text_only": True,
@@ -318,6 +320,31 @@ def _acquire_check(url):
 def _release_check(url):
     with _inflight_lock:
         _inflight.discard(url)
+
+
+# 2.9: how many check runs (a scheduled cycle or CHECK NOW) hold a copy of the
+# state, so an address change never lands in the middle of one.
+_runs = 0
+_runs_lock = threading.Lock()
+
+
+@contextmanager
+def check_run():
+    global _runs
+    with _runs_lock:
+        _runs += 1
+    try:
+        yield
+    finally:
+        with _runs_lock:
+            _runs -= 1
+
+
+@contextmanager
+def no_checks_running():
+    """Yields True and keeps new runs waiting, or False if one is under way."""
+    with _runs_lock:
+        yield _runs == 0
 
 
 # 1.2: keyword re-arm. The monitor loop holds its own copy of the state for a

@@ -1498,22 +1498,23 @@ def _check_one(url, cfg, state, manual=False):
 def monitor_loop():
     global monitor_running, _next_check_at
     while monitor_running:
-        cfg = load_config()
-        loaded_at = time.time()
-        state = load_state()
-        paused = set(cfg.get("paused_urls", []))
-        _safe(watch_tor, cfg)
+        with check_run():
+            cfg = load_config()
+            loaded_at = time.time()
+            state = load_state()
+            paused = set(cfg.get("paused_urls", []))
+            _safe(watch_tor, cfg)
 
-        if not cfg["urls"]:
-            add_log("WARN", "No URLs configured, sleeping…")
-        else:
-            for url in cfg["urls"]:
-                if url in paused:
-                    add_log("INFO", f"Skipping paused site: {nickname_for(cfg, url)}")
-                    continue
-                _check_one(url, cfg, state, manual=False)
-            apply_pending_kw_resets(state, loaded_at)
-            save_state(state)
+            if not cfg["urls"]:
+                add_log("WARN", "No URLs configured, sleeping…")
+            else:
+                for url in cfg["urls"]:
+                    if url in paused:
+                        add_log("INFO", f"Skipping paused site: {nickname_for(cfg, url)}")
+                        continue
+                    _check_one(url, cfg, state, manual=False)
+                apply_pending_kw_resets(state, loaded_at)
+                save_state(state)
 
         interval = cfg.get("interval_seconds", 1800)
         _next_check_at = _now_epoch() + int(interval)
@@ -1558,17 +1559,18 @@ def start_manual_check(urls=None, source="dashboard"):
     """CHECK NOW in the background. urls=None means every active site; an
     explicit list (from the Discord bot) is checked even if paused."""
     def do_check():
-        cfg = load_config()
-        loaded_at = time.time()
-        state = load_state()
-        paused = set(cfg.get("paused_urls", []))
-        for url in (urls or cfg["urls"]):
-            if urls is None and url in paused:
-                add_log("INFO", f"[Manual] Skipping paused site: {nickname_for(cfg, url)}")
-                continue
-            _check_one(url, cfg, state, manual=True)
-        apply_pending_kw_resets(state, loaded_at)
-        save_state(state)
+        with check_run():
+            cfg = load_config()
+            loaded_at = time.time()
+            state = load_state()
+            paused = set(cfg.get("paused_urls", []))
+            for url in (urls or cfg["urls"]):
+                if urls is None and url in paused:
+                    add_log("INFO", f"[Manual] Skipping paused site: {nickname_for(cfg, url)}")
+                    continue
+                _check_one(url, cfg, state, manual=True)
+            apply_pending_kw_resets(state, loaded_at)
+            save_state(state)
         _safe(dc_update_status_board, cfg, state)
 
     if source != "dashboard":
@@ -1612,7 +1614,7 @@ def set_priority(url, flag=None):
 # one of this module's names, everything above already exists, so the
 # modules can use each other without circular-import errors.
 from webmon.core import (
-    _acquire_check, _in_background, _release_check, _safe, add_log,
+    _acquire_check, _in_background, _release_check, _safe, add_log, check_run,
     apply_pending_kw_resets, DC_GREY, effective_cfg, HISTORY_LIMIT, KEYWORD_LOG_LIMIT,
     load_config, load_state, MAX_BLOCK_CHARS, MAX_DIFF_BLOCKS, nickname_for,
     save_config, save_state, SNAPSHOT_DIR, UPTIME_CHECKS, url_to_filename,

@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.9.0 (2026-12-22)
+
+- New: change a site's address (⇄ button on each site). The nickname, settings,
+  pause and priority, history, snapshots, screenshots, Discord thread, live
+  board and tracked deadlines all move to the new address, so there is no fresh
+  baseline and no flood of "new" victims. Before this the only way was to remove
+  the site and add it again, which lost them.
+- It waits its turn: if a check is running, the dashboard asks you to try again
+  when it finishes.
+- Buttons on alerts already in Discord keep working after a move.
+- A site read from a separate API address (INC) keeps using it, and says so.
+- New webmon/moves.py and tests/feature_test_moves.py.
+
 ## v2.8.1 (2026-12-22)
 
 - Group channel icons stay 🟢 while at least one address is up (was 🟡 when

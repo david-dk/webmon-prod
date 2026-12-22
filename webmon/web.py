@@ -232,6 +232,14 @@ def remove_url():
     return jsonify({"ok": True})
 
 
+@app.route("/api/urls", methods=["PUT"])
+def edit_url():
+    """2.9: change a site's address, keeping its settings and history."""
+    data = request.json or {}
+    ok, msg = change_url(data.get("url"), data.get("new_url"))
+    return jsonify({"ok": True, "note": msg} if ok else {"ok": False, "error": msg})
+
+
 @app.route("/api/nickname", methods=["POST"])
 def set_nickname():
     cfg = load_config()
@@ -731,6 +739,7 @@ from webmon.engine import (
     set_paused, set_priority, shot_history_dir, start_manual_check, start_monitor,
     stop_monitor,
 )  # noqa: E402
+from webmon.moves import change_url  # noqa: E402
 from webmon.telegram import (
     _tg_escape, notify_ha_webhook, send_telegram,
 )  # noqa: E402
