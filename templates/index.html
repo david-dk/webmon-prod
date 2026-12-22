@@ -1708,7 +1708,7 @@ async function openRlLink(i) {
             <datalist id="siteBackupList">${(CFG.urls || []).filter(u => u !== url).map(u => `<option value="${escHtml(u).replace(/"/g, '&quot;')}">${escHtml(nick(u))}</option>`).join('')}</datalist></div>
         <div class="form-hint" style="margin-bottom:14px;">History and settings are kept. If the backup is already a site in your list, the two become one.</div>
         ${rl ? `<div class="form-group"><label class="form-label">ransomware.live group</label>${rlGroupInput('rlLinkIn', manual || ln.group)}</div>
-        <div class="form-hint">${ln.auto && ln.group ? 'Linked automatically.' : (manual ? 'Linked by hand.' : 'Not linked yet.')} Leave empty for automatic.</div>
+        <div class="form-hint">${ln.auto && ln.group ? 'Linked automatically.' : (manual ? 'Linked by hand.' : 'Not linked yet.')} Leave empty for automatic. Tap MAIN or BACKUP to choose a URL, then SAVE.</div>
         <div id="rlLinkUrls"></div>` : ''}
         <div class="btn-group" style="margin-top:14px;"><button class="btn btn-green btn-sm" id="addrSave">SAVE</button>
         <button class="btn btn-sm" onclick="closeModal()">CANCEL</button></div>`);
@@ -1718,17 +1718,44 @@ async function openRlLink(i) {
     if (!rl) return;
     const inp = document.getElementById('rlLinkIn');
     const el = document.getElementById('rlLinkUrls');
-    const show = () => rlShowUrls('rlLinkUrls', inp.value, false);
+    const show = async () => { await rlShowUrls('rlLinkUrls', inp.value, false); markAddr(); };
+    // Tap MAIN or BACKUP to choose that URL; tap a chosen BACKUP again to clear it.
     el.onclick = e => {
         const b = e.target.closest('[data-use]');
-        if (b) document.getElementById(b.dataset.use).value = RL_URLS[el.dataset.group][+b.dataset.j].url;
+        if (!b) return;
+        const main = document.getElementById('siteMain'), back = document.getElementById('siteBackup');
+        const box = b.dataset.use === 'siteMain' ? main : back, other = box === main ? back : main;
+        const pick = RL_URLS[el.dataset.group][+b.dataset.j].url;
+        if (sameAddr(box.value, pick)) { if (box === back) box.value = ''; }
+        else {
+            if (sameAddr(other.value, pick)) other.value = box.value;   // chosen for the other one: trade places
+            box.value = pick;
+        }
+        markAddr();
     };
+    ['siteMain', 'siteBackup'].forEach(id => document.getElementById(id).addEventListener('input', markAddr));
     inp.addEventListener('input', show); show();
+}
+function sameAddr(a, b) {
+    const n = u => u.trim().replace(/\/+$/, '').toLowerCase();
+    return !!n(a) && n(a) === n(b);
+}
+// Light up the MAIN / BACKUP button of the URLs now in the two boxes.
+function markAddr() {
+    const el = document.getElementById('rlLinkUrls');
+    if (!el) return;
+    el.querySelectorAll('[data-use]').forEach(b => {
+        const on = sameAddr(document.getElementById(b.dataset.use).value, RL_URLS[el.dataset.group][+b.dataset.j].url);
+        b.classList.toggle('btn-green', on);
+        b.setAttribute('aria-pressed', on);
+        b.textContent = (on ? '✓ ' : '') + (b.dataset.use === 'siteMain' ? 'MAIN' : 'BACKUP');
+    });
 }
 function swapAddr() {
     const a = document.getElementById('siteMain'), b = document.getElementById('siteBackup');
     if (!b.value.trim()) { toast('Add a backup first', 'error'); return; }
     [a.value, b.value] = [b.value, a.value];
+    markAddr();
 }
 async function saveAddresses(url, groupWas) {
     const main = document.getElementById('siteMain').value.trim();
@@ -1737,8 +1764,8 @@ async function saveAddresses(url, groupWas) {
     const val = grp ? grp.value.trim() : groupWas;
     if (!main) { toast('The main address is empty', 'error'); return; }
     if (main === backup) { toast('Main and backup are the same', 'error'); return; }
-    if ((CFG.urls || []).includes(backup) && backup !== url
-        && !confirm((nick(backup) || backup) + ' is already a site in your list. Make it the backup of this one? The two become one site.')) return;
+    const taken = [main, backup].filter(u => u !== url && (CFG.urls || []).includes(u));
+    if (taken.length && !confirm(taken.map(u => nick(u) || u).join(' and ') + ' is already in your list. Join it with this site? They become one site.')) return;
     if (val !== groupWas && val && !rlFind(val) && !confirm(val + ' isn\'t a group ransomware.live lists, so it can\'t be watched for new URLs. Save anyway?')) return;
     const notes = [];
     const send = async (path, method, body) => {
@@ -1750,7 +1777,7 @@ async function saveAddresses(url, groupWas) {
     let now = siteCfg(url).backup_url || '';
     // Making the backup the main one swaps them. Any other site used as a
     // backup is folded in first, so it can then become the main address.
-    if (main !== url && main !== now && (CFG.urls || []).includes(main) && backup === url) {
+    if (main !== url && main !== now && (CFG.urls || []).includes(main)) {
         if (!(await send('/api/site_backup', 'POST', { url, backup_url: main }))) return;
         now = main;
     }

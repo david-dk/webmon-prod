@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.10.1 (2026-12-22)
+
+- 🔗 dialog: the MAIN and BACKUP buttons next to ransomware.live's URLs now show
+  what is chosen (green with a tick). Tap to choose, tap a chosen BACKUP again
+  to clear it. Choosing a URL already used for the other one swaps them.
+
 ## v2.10.0 (2026-12-22)
 
 One site can now have two addresses, a main and a backup (onion + clearnet).
