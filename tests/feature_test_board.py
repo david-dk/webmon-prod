@@ -100,6 +100,7 @@ def check(name, ok, info=""):
 cfg = core.load_config()
 cfg.update({"urls": [ONION, CLEAR], "nicknames": {ONION: "2027 Dataleaks", CLEAR: "2027 clearnet"},
             "sites": {ONION: {"group": "2027 Dataleaks"}, CLEAR: {"group": "2027 Dataleaks"}}, "use_browser": False,
+            "ignore_selectors": [".Toastify", ".countdown-timer"],      # a global rule once added for Qilin
             "keyword_alerts_enabled": True, "keywords": ["zebra dental"], "keyword_chat_id": "9",
             "telegram_enabled": True, "telegram_bot_token": "1:x", "telegram_chat_id": "5",
             "discord_enabled": True, "discord_webhook_url": "https://discord.com/api/webhooks/1/x",

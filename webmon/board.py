@@ -119,6 +119,8 @@ def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
     cards = card_records(html, scfg)
     if not cards:
         return
+    if not any(c["left"] or c["published"] for c in cards):
+        add_log("WARN", f"{name} board: {len(cards)} victims read but no timer or PUBLISHED label on any of them")
     now = _now_epoch()
     with _board_lock:
         data = _load()

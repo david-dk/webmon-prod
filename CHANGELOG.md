@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.10.3 (2026-12-22)
+
+- Fix: 2027's timers were still missing where the saved config has
+  ".countdown-timer" in ignore_selectors (added in May for Qilin). That list
+  applies to every site. Card sites now skip timer entries in it; other sites
+  use it as before. Nothing to change in the config.
+- The log warns when a board's victims have no timer or PUBLISHED label at all.
+
 ## v2.10.2 (2026-12-22)
 
 - Fix: 2027's timers never reached #2027-board ("0 counting down"), and a

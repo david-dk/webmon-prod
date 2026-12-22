@@ -353,6 +353,15 @@ ALWAYS_IGNORE_SELECTORS = [
 
 
 TIMER_SELECTORS = (".timer_publicated", ".countdown-timer")
+_TIMER_SEL_RE = re.compile(r"countdown|timer", re.I)
+
+
+def ignore_selectors(cfg):
+    """The site's ignore list. 2.10.3: on card sites, timer entries are skipped.
+    The list is global, so ".countdown-timer" added for one noisy site (Qilin)
+    also hid 2027's deadlines and PUBLISHED label. Ticks never alert there anyway."""
+    sels = cfg.get("ignore_selectors") or []
+    return [s for s in sels if not _TIMER_SEL_RE.search(s)] if cfg.get("auto_cards") else sels
 
 
 def strip_volatile(soup, keep_timers=False):
@@ -743,7 +752,7 @@ def segment_blocks(html, cfg):
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
-    for sel in cfg.get("ignore_selectors", []):
+    for sel in ignore_selectors(cfg):
         for t in soup.select(sel):
             t.decompose()
     strip_volatile(soup, keep_timers=bool(cfg.get("auto_cards")))
@@ -957,7 +966,7 @@ def card_records(html, cfg):
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
-    for sel in cfg.get("ignore_selectors", []):
+    for sel in ignore_selectors(cfg):
         for t in soup.select(sel):
             t.decompose()
     strip_volatile(soup, keep_timers=True)
