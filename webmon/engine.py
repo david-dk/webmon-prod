@@ -352,9 +352,18 @@ ALWAYS_IGNORE_SELECTORS = [
 ]
 
 
-def strip_volatile(soup):
-    """Remove known volatile, no-signal elements before hashing/diffing."""
+TIMER_SELECTORS = (".timer_publicated", ".countdown-timer")
+
+
+def strip_volatile(soup, keep_timers=False):
+    """Remove known volatile, no-signal elements before hashing/diffing.
+
+    keep_timers (2.10.2): card sites. 2027 puts both "42h left" and PUBLISHED in
+    a .countdown-timer, so removing it hid the deadline and the moment data went
+    up. Card reading drops ticking counters itself and keeps the word."""
     for sel in ALWAYS_IGNORE_SELECTORS:
+        if keep_timers and sel in TIMER_SELECTORS:
+            continue
         for tag in soup.select(sel):
             tag.decompose()
     # View counter: the number sits as loose text next to an eye icon, so it
@@ -737,7 +746,7 @@ def segment_blocks(html, cfg):
     for sel in cfg.get("ignore_selectors", []):
         for t in soup.select(sel):
             t.decompose()
-    strip_volatile(soup)
+    strip_volatile(soup, keep_timers=bool(cfg.get("auto_cards")))
 
     roots = []
     for sel in cfg.get("watch_selectors", []):
@@ -951,7 +960,7 @@ def card_records(html, cfg):
     for sel in cfg.get("ignore_selectors", []):
         for t in soup.select(sel):
             t.decompose()
-    strip_volatile(soup)
+    strip_volatile(soup, keep_timers=True)
     roots = [el for sel in cfg.get("watch_selectors", []) for el in soup.select(sel)] or [soup]
     ignore_text = {s.strip().lower() for s in cfg.get("ignore_text", []) if s.strip()}
     out = []

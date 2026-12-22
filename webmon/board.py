@@ -87,16 +87,27 @@ def _narrow(v, lo, hi):
     v["due"] = [lo, hi]
 
 
-def _history_seen(state, url):
-    """First-seen times from the change history, for victims that were already
-    listed when the board started."""
+def _squash(text):
+    return re.sub(r"\s+", " ", (text or "").replace("|", " ")).strip().lower()
+
+
+def _history_seen(state, url, cards):
+    """{card number: first-seen time} from the change history, for victims that
+    were already listed when the board started. 2.10.2: matched on the card's
+    text, because alerts before 2.7.8 had the write-up but not the name."""
+    texts = [_squash(" ".join(c["lines"])) for c in cards]
     out = {}
     for h in reversed(((state or {}).get(url) or {}).get("history") or []):
         ts = _epoch(h.get("ts"))
+        gone = [_squash(b)[:40] for b in h.get("removed") or []]
+        found = set()
         for b in h.get("added") or []:
-            f = record_facts([p.strip() for p in b.split(" | ") if p.strip()] or [b], url, ts)
-            if ts:
-                out.setdefault(_vid(f["name"]), ts)
+            key = _squash(b)[:80]
+            if len(key) >= 12 and key[:40] not in gone:       # same start removed too = an edit, not new
+                found.update(i for i, t in enumerate(texts) if key in t)
+        if ts and len(found) <= max(5, len(texts) * 0.6):     # nearly everyone = the page was re-read
+            for i in found:
+                out.setdefault(i, ts)
     return out
 
 
@@ -118,19 +129,25 @@ def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
         seeding = rebaseline or url not in pages
         seen = max(now, pages.get(url, 0) + 1)        # marks this look at the page
         if seeding:
-            known = _history_seen(state, url)
             for k in list(vs):
                 vs[k]["urls"].pop(url, None)
-        for c in cards:
+        known, on_page = None, {}
+        for i, c in enumerate(cards):
             f = record_facts(c["lines"], url, now)
             k = _vid(f["name"])
             if not k:
                 continue
             v = vs.get(k)
+            fresh = v is None and not seeding
             if v is None:
-                v = vs[k] = {"first": known.get(k) if seeding else now, "urls": {}}
+                v = vs[k] = {"first": now if fresh else None, "urls": {}}
             elif v.pop("removed", None):
                 v["first"] = now                      # listed again
+            if not v.get("first") and not v.get("looked"):
+                known = _history_seen(state, url, cards) if known is None else known
+                v["first"], v["looked"] = known.get(i), True
+            if f["domain"]:
+                on_page[f["domain"]] = k
             v.update(name=f["name"], domain=f["domain"], size=f["size"], extra=f["extra"])
             v["country"] = f["country"] or v.get("country") or ""
             v["urls"][url] = seen
@@ -138,10 +155,19 @@ def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
                 _narrow(v, now + c["left"][0], now + c["left"][1])
                 v.pop("published", None)
             elif c["published"] and not v.get("published"):
-                v["published"] = now if v.get("due") or not seeding else 1     # 1: before the board
+                v["published"] = now if v.get("due") or fresh else 1     # 1: before the board knew
             elif v.get("due") and not v.get("published") and (v["due"][0] > now or v["due"][1] < now - DAY):
                 v.pop("due")                          # timer taken off the card, or ran out a day ago
         pages[url] = seen
+        # 2.10.2: webmon got better at a name ("Hearing" -> "Hearing Australia"):
+        # same website, old name no longer on the page. One victim, not two.
+        for k in list(vs):
+            new = on_page.get(vs[k].get("domain"))
+            if new and new != k and url in vs[k]["urls"] and vs[k]["urls"][url] != seen:
+                old = vs.pop(k)
+                if not old.get("removed"):
+                    vs[new]["first"] = old.get("first") or (vs[new].get("first") if vs[new].get("looked") else None)
+                    vs[new]["urls"] = {**old["urls"], **vs[new]["urls"]}
         for it in items or []:
             v = vs.get(_vid(it.get("name"))) if it.get("type") == "removed" else None
             if not v or v["urls"].get(url) == seen:
@@ -335,9 +361,9 @@ def dc_notify_batch(cfg, url, items, head):
 
 # ── The board ────────────────────────────────
 
-def _line(v, when=None):
-    bits = [("🚨 " if v.get("hit") else "") + f"**{_md(_trim(v['name'], 60))}**"
-            + (f" {flag(v.get('country'))}" if flag(v.get("country")) else "")]
+def _line(v, when=None, flags=True, mark=True):
+    bits = [("🚨 " if v.get("hit") and mark else "") + f"**{_md(_trim(v['name'], 60))}**"
+            + (f" {flag(v.get('country'))}" if flags and flag(v.get("country")) else "")]
     if when:
         bits.append(when)
     return " · ".join(bits)
@@ -349,9 +375,16 @@ def _status(v):
         return f"🗑️ removed <t:{v['removed']}:R>"
     if v.get("published"):
         return "📂 published" + (f" <t:{v['published']}:R>" if v["published"] > 1 else "")
+    if due and due <= now < v["due"][1]:
+        return "⌛ any minute now"
     if due:
         return f"⏳ <t:{due}:R>" if due > now else f"⌛ was due <t:{due}:R>"
-    return "listed" + (f" <t:{v['first']}:R>" if v.get("first") else "")
+    return f"listed <t:{v['first']}:R>" if v.get("first") else ""
+
+
+def _soonest(v):
+    """Sort: timers first (soonest on top), then no timer, then published."""
+    return (2 if v.get("published") else (0 if _due(v) else 1), _due(v) or 0, -(v.get("first") or 0), v["name"].lower())
 
 
 def _views(cfg, vs):
@@ -361,11 +394,11 @@ def _views(cfg, vs):
     newest = sorted(live, key=lambda v: -(v.get("first") or 0))
     return {
         "new": ("🆕 New in the last 7 days", [v for v in newest if (v.get("first") or 0) > now - 7 * DAY]),
-        "due": ("⏳ Publishing soon", sorted((v for v in live if _due(v)), key=_due)),
-        "home": (f"{flag(home)} {home}", [v for v in newest if v.get("country") == home]),
+        "due": ("⏳ Publishing soon", sorted((v for v in live if _due(v)), key=_soonest)),
+        "home": (f"{flag(home)} {home}", sorted((v for v in live if v.get("country") == home), key=_soonest)),
         "all": ("📋 All victims", sorted(live, key=lambda v: v["name"].lower())),
         "gone": ("🗑️ Removed", sorted((v for v in vs if v.get("removed")), key=lambda v: -v["removed"])),
-        "hits": ("🚨 Keyword matches", [v for v in newest if v.get("hit")]),
+        "hits": ("🚨 Keyword matches", sorted((v for v in live if v.get("hit")), key=_soonest)),
     }
 
 
@@ -408,27 +441,26 @@ def build_board(cfg, name, state):
     # "due" timers that already ran out stay on the list until the page changes
     due = views["due"][1]
     gone7 = sum(1 for v in views["gone"][1] if v["removed"] > now - 7 * DAY)
-    stats = [f"**{len(live)}** listed", f"🆕 **{first(1)}** in 24h", f"**{first(7)}** in 7 days",
-             f"⏳ **{len(due)}** counting down", f"📂 **{sum(1 for v in live if v.get('published'))}** published",
-             f"🗑️ **{gone7}** removed in 7 days"]
+    n_pub = sum(1 for v in live if v.get("published"))
+    stats = [f"**{len(live)}** listed · **{len(due)}** counting down · **{n_pub}** published",
+             f"**{first(1)}** new today · **{first(7)}** this week" + (f" · **{gone7}** removed" if gone7 else "")]
+    place = "Australia" if home == "AU" else home
+    hits, mine, new = views["hits"][1], views["home"][1], views["new"][1]
     fields = []
-    hits = views["hits"][1]
     if hits:
-        fields.append(_field(f"🚨 Keyword matches ({len(hits)})", [_line(v, _status(v)) for v in hits]))
-    mine = views["home"][1]
-    fields.append(_field(f"{flag(home)} {'Australia' if home == 'AU' else home} ({len(mine)})",
-                         [_line(v, _status(v)) for v in mine[:10]] or ["None spotted"], len(mine) or 1))
-    fields.append(_field(f"⏳ Publishing next ({len(due)})",
-                         [_line(v, _status(v)[2:]) for v in due[:10]] or ["No timers running"], len(due) or 1))
-    new = views["new"][1]
-    fields.append(_field(f"🆕 Latest ({len(new)} this week)",
-                         [_line(v, f"<t:{v['first']}:R>") for v in new[:10]] or ["Nothing new this week"], len(new) or 1))
+        fields.append(_field(f"🚨 Keyword matches ({len(hits)})", [_line(v, _status(v), mark=False) for v in hits]))
+    fields.append(_field("⏳ Publishing next", [_line(v, _status(v)[2:]) for v in due[:8]] or ["No timers running"],
+                         len(due) or 1))
+    if mine:
+        fields.append(_field(f"{flag(home)} {place} ({len(mine)})", [_line(v, _status(v), flags=False) for v in mine[:10]], len(mine)))
+    if new:
+        fields.append(_field("🆕 Latest", [_line(v, f"<t:{v['first']}:R>") for v in new[:5]], len(new)))
     if gone7:
-        fields.append(_field("🗑️ Removed lately", [_line(v, f"<t:{v['removed']}:R>") for v in views["gone"][1][:gone7][:5]], gone7))
-    return {"title": f"📌 {_md(name)}", "description": "\n".join(sites) + "\n\n" + " · ".join(stats),
+        fields.append(_field("🗑️ Removed", [_line(v, f"<t:{v['removed']}:R>") for v in views["gone"][1][:gone7][:5]], gone7))
+    return {"title": f"📌 {_md(name)}", "description": "\n".join(sites + stats),
             "color": DC_RED if hits else (DC_AMBER if down or due else DC_GREEN), "fields": fields,
             "timestamp": _utc_iso(),
-            "footer": {"text": f"Live board · edited after every check · timers are within about an hour · v{read_version()}"}}
+            "footer": {"text": f"Updates after every check · timers are to the hour · v{read_version()}"}}
 
 
 def _make_board_channel(cfg, name):

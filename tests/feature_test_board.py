@@ -23,15 +23,22 @@ IDS = iter(range(100, 10_000))
 THREADS_OK = [True]
 
 
+# The real page's markup (Dec 2026): timer and PUBLISHED sit in .countdown-timer.
 def card(name, tail, text="Exposed files include staff records and invoices."):
-    tails = "".join(f"<div class='meta'>{t}</div>" for t in tail.split("|"))
-    return (f"<div class='card'><h3><span>&gt;</span> <a>{name}</a></h3><p class='desc'>{text}</p>"
-            f"<a class='more'>Show more</a>{tails}</div>")
+    first, *rest = tail.split("|")
+    tails = f"<div class='countdown countdown-active countdown-published'><span class='countdown-timer'>{first}</span></div>"
+    tails += "".join(f"<span class='dcount small'>{t}</span>" for t in rest)
+    return (f"<li><a href='/leak/x/'>{name}</a><div class='summary-wrap is-long'><input type='checkbox' class='summary-check'>"
+            f"<p class='summary'>{text}</p><label class='summary-toggle'><span class='when-closed'>show more</span>"
+            f"<span class='when-open'>show less</span></label></div>{tails}</li>")
 
 
 def page(cards):
-    return ("<html><body><h1>DATA LEAKS</h1><div class='grid'>" + "".join(card(*c) for c in cards)
-            + "</div></body></html>")
+    strip = ("<div class='unlocked-strip'><span class='unlocked-label'>recently unlocked</span><span class='unlocked-names'>"
+             "<a>4Cyte Pathology</a><span class='unlocked-sep'>/</span><a class='unlocked-soon'>ForHealth"
+             "<span class='unlocked-eta'>1h</span></a></span></div>")
+    return ("<html><body><div class='page'><h1>DATA LEAKS</h1>" + strip + "<ul class='post-list'>"
+            + "".join(card(*c) for c in cards) + "</ul></div></body></html>")
 
 
 class R:
@@ -118,7 +125,7 @@ engine._check_one(CLEAR, cfg, state)
 check("...and shared by both addresses", len([c for c in CALLS if "2027-board" in str(c[2].get("name", ""))]) == 1)
 b = board.build_board(cfg, "2027", state)
 check("both addresses' victims counted once", "**5** listed" in b["description"], b["description"])
-check("victims already there aren't new", "**0** in 24h" in b["description"], b["description"])
+check("victims already there aren't new", "**0** new today" in b["description"], b["description"])
 check("published + timers counted", "**3** counting down" in b["description"] and "**2** published" in b["description"], b["description"])
 nxt = next(f for f in b["fields"] if "Publishing next" in f["name"])["value"]
 check("soonest first", nxt.index("Tonkin") < nxt.index("Golden Steps") < nxt.index("PsychPlus"), nxt)
@@ -155,7 +162,7 @@ check("Telegram: one message, same headline", len(tg) == 1 and len(tg[0][2]["tex
 b = [c for c in CALLS if c[0] == "PATCH" and "/messages/" in c[1]][-1][2]["embeds"][0]
 size = len(b["title"]) + len(b["description"]) + len(b["footer"]["text"]) + sum(len(f["name"]) + len(f["value"]) for f in b["fields"])
 check("board within Discord's limits", size <= 6000 and all(0 < len(f["value"]) <= 1024 for f in b["fields"]), size)
-check("board counts the drop", "**65** listed" in b["description"] and "**60** in 24h" in b["description"], b["description"])
+check("board counts the drop", "**65** listed" in b["description"] and "**60** new today" in b["description"], b["description"])
 CALLS.clear()
 PAGES[CLEAR] = page(new + OLD)
 engine._check_one(CLEAR, cfg, state)
@@ -195,6 +202,35 @@ PAGES[CLEAR] = page(state_new + gone)
 engine._check_one(CLEAR, cfg, state)
 dsc = board.build_board(cfg, "2027", state)["description"]
 check("removed once every address drops it", "**64** listed" in dsc and "**1** removed" in dsc, dsc)
+
+# ── 2.10.2: dates and names for victims listed before the board ──
+from datetime import datetime, timedelta  # noqa: E402
+os.remove(core.BOARD_FILE)
+long = "Hearing Australia’s 6,458-file archive exposes appointment rows across 732 exports and staff notes."
+day_ago = (datetime.now() - timedelta(hours=30)).isoformat(timespec="seconds")
+st = {ONION: {"history": [{"ts": day_ago, "added": [long], "removed": []}]}}
+html = page([("hearing.com.au", "1h left", long), ("Alpha Co", "0h left"), ("Beta Co", "PUBLISHED|3 downloads"), ("Gamma Co", "9h left")])
+sc = core.effective_cfg(cfg, ONION)
+board.board_note(cfg, ONION, html, sc, None, st, False)
+b = board.build_board(cfg, "2027", st)
+check("an old alert that only had the write-up still dates the victim", "**0** new today · **1** this week" in b["description"], b["description"])
+check("the name is the whole name", "**Hearing Australia**" in str(b["fields"]), b["fields"])
+nx = b["fields"][0]["value"].split("\n")
+check("0h left reads 'any minute now', on top", nx[0] == "**Alpha Co** · any minute now", nx)
+check("no dangling words when there's nothing to say", not re.search(r"listed$|· $", "\n".join(f["value"] for f in b["fields"]), re.M))
+data = json.load(open(core.BOARD_FILE)); vs = data["2027"]["victims"]
+old = vs.pop("hearingaustralia"); old["name"] = "Hearing"; vs["hearing"] = old
+json.dump(data, open(core.BOARD_FILE, "w"))
+board.board_note(cfg, ONION, html, sc, None, st)
+vs = json.load(open(core.BOARD_FILE))["2027"]["victims"]
+check("a better name replaces the old one, keeping its date", len(vs) == 4 and vs["hearingaustralia"]["first"] == old["first"], vs)
+v0 = json.load(open(core.BOARD_FILE)); [v0["2027"]["victims"][k].pop("published", None) for k in v0["2027"]["victims"]]
+json.dump(v0, open(core.BOARD_FILE, "w"))
+board.board_note(cfg, ONION, html, sc, None, st)
+check("already published before we could tell: no made-up time", json.load(open(core.BOARD_FILE))["2027"]["victims"]["betaco"]["published"] == 1)
+PAGES[ONION] = page(state_new + gone); os.remove(core.BOARD_FILE); PAGES[CLEAR] = PAGES[ONION]
+for u in (ONION, CLEAR):
+    engine._check_one(u, cfg, state)
 
 # ── Things going wrong ──
 PAGES[CLEAR] = None

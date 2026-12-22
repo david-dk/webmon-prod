@@ -1,5 +1,22 @@
 # Changelog
 
+## v2.10.2 (2026-12-22)
+
+- Fix: 2027's timers never reached #2027-board ("0 counting down"), and a
+  victim turning PUBLISHED sent no alert. Both sit in a .countdown-timer, which
+  webmon removes from every page before reading it. Card sites keep it now; the
+  ticking hours are still dropped, so they don't alert. No re-baseline.
+- A card's own PUBLISHED label now always gives a "Data published" alert, also
+  when the write-up already used that word.
+- Names: "MatchWorks’" -> "MatchWorks", "Hearing" -> "Hearing Australia",
+  "Legal Aid" -> "Legal Aid NSW". The board keeps one entry when a name improves.
+- Board: victims listed before it started get their date from the change
+  history, also where the old alert only had the write-up. Ones already
+  published are not given a made-up time.
+- Board layout: Publishing next above the country list, soonest first, two short
+  lines of totals, no empty sections, no repeated flags or "listed".
+- The board test uses the real page's markup.
+
 ## v2.10.1 (2026-12-22)
 
 - 🔗 dialog: the MAIN and BACKUP buttons next to ransomware.live's URLs now show

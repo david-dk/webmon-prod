@@ -58,7 +58,7 @@ def _name_from_domain(text, domain):
         for i in range(len(words)):
             for j in range(i + 1, min(i + 7, len(words) + 1)):
                 chunk = words[i:j]
-                last = re.sub(r"[’']s$", "", chunk[-1])
+                last = re.sub(r"[’'](?:s$|$)", "", chunk[-1])     # 2.10.2: also "MatchWorks’"
                 cand = " ".join(chunk[:-1] + [last]).strip(" .")
                 a = _alnum(cand)
                 if a == stem:
@@ -66,6 +66,13 @@ def _name_from_domain(text, domain):
                     while k < len(words) and k < j + 3 and (words[k] in ("&", "and") or
                                                             re.sub(r"[’']s$", "", words[k]).lower() in _SUFFIX_WORDS):
                         k += 1
+                    if k == j and last == chunk[-1]:
+                        # 2.10.2: "Hearing" + "Australia’s" -> "Hearing Australia"
+                        for m in range(j, min(j + 2, len(words))):
+                            if not re.match(r"[A-Z]", words[m]):
+                                break
+                            if re.search(r"[’'](?:s$|$)", words[m]):
+                                return " ".join(words[i:m] + [re.sub(r"[’'](?:s$|$)", "", words[m])])
                     if k > j and words[k - 1] not in ("&", "and"):
                         cand = " ".join(words[i:k - 1] + [re.sub(r"[’']s$", "", words[k - 1])]).strip(" .")
                     return cand
@@ -347,7 +354,9 @@ def describe_change(old_raw, new_raw, cfg, diff, site_url, seen_iso=None):
             continue
         o_r, of = old
         minus = [b for b in o_r["blocks"] if clip(b) in removed]
-        if f["published"] and not of["published"]:
+        # 2.10.2: a card's own PUBLISHED label decides; the write-up may already say "published"
+        label = lambda rec: any(_CARD_PUBLISHED_RE.match(x) for x in rec["lines"][1:])
+        if (f["published"] and not of["published"]) or (label(r) and not label(o_r)):
             items.append({"type": "published", **f})
         elif f["deadline"] and of["deadline"] and abs(f["deadline"] - of["deadline"]) > 3600:
             items.append({"type": "deadline_moved", **f, "old_deadline": of["deadline"]})
@@ -619,7 +628,7 @@ from webmon.core import (
     DC_RED, nickname_for, SNAPSHOT_DIR, url_to_filename,
 )  # noqa: E402
 from webmon.engine import (
-    _clip, _COUNTDOWN_RE, _is_noise_block, _WS_RE, BLOCK_TAGS, content_blocks,
+    _CARD_PUBLISHED_RE, _clip, _COUNTDOWN_RE, _is_noise_block, _WS_RE, BLOCK_TAGS, content_blocks,
     screenshot_path, segment_blocks, strip_volatile, with_profile,
 )  # noqa: E402
 from webmon.discord_out import (
