@@ -66,6 +66,11 @@ def board_urls(cfg, name):
 PLACES = {"AU": "Australia", "NZ": "New Zealand"}
 
 
+def _cc(country):
+    """2.13: AU and NZ in letters. Their flags look the same at Discord's size."""
+    return country if country in PLACES else flag(country)
+
+
 def _homes(cfg):
     """The countries this board is about, e.g. ["AU", "NZ"]."""
     return [c for c in re.split(r"[^A-Z]+", str(cfg.get("discord_board_countries") or "AU, NZ").upper()) if len(c) == 2] or ["AU"]
@@ -301,7 +306,7 @@ def batch_headline(cfg, url, items):
 
 def _item_line(it, detail=False):
     emoji = "🚨" if it.get("hit") else ITEM_STYLE[it["type"]][0]
-    bits = [f"{emoji} **{_md(_trim(it['name'], 70))}**" + (f" {flag(it.get('country'))}" if flag(it.get("country")) else "")]
+    bits = [f"{emoji} **{_md(_trim(it['name'], 70))}**" + (f" {_cc(it.get('country'))}" if _cc(it.get("country")) else "")]
     if detail and it.get("domain") and _alnum(it["domain"]) != _alnum(it["name"]):
         bits.append(_md(it["domain"]))
     if it.get("size"):
@@ -489,9 +494,9 @@ def board_reminders(cfg=None):
 
 # ── The board ────────────────────────────────
 
-def _line(v, when=None, flags=True, mark=True):
-    bits = [("🚨 " if v.get("hit") and mark else "") + f"**{_md(_trim(v['name'], 60))}**"
-            + (f" {flag(v.get('country'))}" if flags and flag(v.get("country")) else "")]
+def _line(v, when=None):
+    bits = [("🚨 " if v.get("hit") else "") + f"**{_md(_trim(v['name'], 60))}**"
+            + (f" {_cc(v.get('country'))}" if _cc(v.get("country")) else "")]
     if when:
         bits.append(when)
     return " · ".join(bits)
@@ -537,21 +542,53 @@ def _list_buttons(cfg, name):
             _btn("📋", "All victims", f"b:all:{s}:0"), _btn("🔍", "Check now", f"b:check:{s}:0")]
 
 
-def _field(title, lines, total=None):
-    """A section that never cuts a line in half (Discord allows 1024 characters)."""
-    out, size, total = [], 0, total or len(lines)
-    for ln in lines:
-        if size + len(ln) + 1 > 980:
+def _span(secs):
+    """What Discord shows for a time this far off, so victims that would show the
+    same words ("in 6 days") share one heading."""
+    secs = abs(secs)
+    if secs < 22 * 3600:
+        return "h", round(secs / 3600)
+    return "d", 1 if secs < 36 * 3600 else round(secs / DAY)
+
+
+def _grouped(vs, when, cap=1500):
+    """Victims under their shared time, one row per country:
+        in 6 days
+        AU  Amana Living, Warrigal
+    vs is in display order. Returns (text, the victims that fitted)."""
+    now, groups = _now_epoch(), []
+    for v in vs:
+        t = when(v)
+        soon = _due(v) == t and t <= now
+        key = ("now", now < v["due"][1]) if soon else (t > now, _span(t - now))
+        if not groups or groups[-1][0] != key:
+            words = ("any minute now" if key[1] else "was due <t:%d:R>" % t) if soon else f"<t:{t}:R>"
+            groups.append((key, words, []))
+        groups[-1][2].append(v)
+    blocks, shown, size = [], [], 0
+    for _, words, members in groups:
+        rows, full = {}, False
+        for v in members:
+            text = _md(_trim(v["name"], 60)) + (" 🚨" if v.get("hit") else "")
+            if size + len(text) + 40 > cap:
+                full = True
+                break
+            rows.setdefault(v.get("country") or "", []).append(text)
+            size += len(text) + 2
+            shown.append(v)
+        if rows:
+            size += len(words) + 12
+            blocks.append("\n".join([f"**{words}**"] + [f"`{cc}` " * bool(cc) + ", ".join(names)
+                                                        for cc, names in sorted(rows.items())]))
+        if full:
             break
-        out.append(ln)
-        size += len(ln) + 1
-    if total > len(out):
-        out.append(f"…and {total - len(out)} more")
-    return {"name": title, "value": "\n".join(out), "inline": False}
+    if len(vs) > len(shown):
+        blocks.append(f"…and {len(vs) - len(shown)} more")
+    return "\n\n".join(blocks), shown
 
 
 def build_board(cfg, name, state):
-    """The board message."""
+    """The board message: a list of embeds, one box per section (2.13)."""
     vs, now = _victims(cfg, name), _now_epoch()
     views = _views(cfg, vs)
     live = views["all"][1]
@@ -572,29 +609,36 @@ def build_board(cfg, name, state):
     n_pub = sum(1 for v in live if v.get("published"))
     stats = [f"**{len(live)}** listed · **{len(due)}** counting down · **{n_pub}** published",
              f"**{first(1)}** new today · **{first(7)}** this week" + (f" · **{gone7}** removed" if gone7 else "")]
-    hits, mine, label = views["hits"][1], views["home"][1], _homes_label(cfg)
-    fields = []
-    if hits:
-        fields.append(_field(f"🚨 Keyword matches ({len(hits)})", [_line(v, _status(v), mark=False) for v in hits]))
+    mine, label = views["home"][1], _homes_label(cfg)
     # 2.11: the board is about your countries; everyone else is behind the buttons
     latest = sorted((v for v in mine if v.get("first")), key=lambda v: -v["first"])
-    fields.append(_field(f"🆕 Latest {label}", [_line(v, f"<t:{v['first']}:R>") for v in latest[:15]] or ["Nothing new"],
-                         len(latest) or 1))
     soon = [v for v in mine if _due(v)]
-    fields.append(_field(f"⏳ Publishing next {label}", [_line(v, _status(v)[2:]) for v in soon[:15]] or ["No timers running"],
-                         len(soon) or 1))
+    new_text, new_shown = _grouped(latest, lambda v: v["first"])
+    soon_text, soon_shown = _grouped(soon, _due)
+    shown = {v["id"] for v in new_shown + soon_shown}
+    # Keyword matches carry a 🚨 in the lists; the box is for those not in them.
+    hits = [v for v in views["hits"][1] if v["id"] not in shown]
+
+    boxes = [{"title": f"📌 {_md(name)}", "description": "\n".join(sites + stats),
+              "color": DC_AMBER if down else DC_GREEN}]
+    if hits:
+        lines = [_line(v, _status(v)) for v in hits[:10]] + ([f"…and {len(hits) - 10} more"] if len(hits) > 10 else [])
+        boxes.append({"title": f"🚨 Keyword matches ({len(hits)})", "description": "\n".join(lines), "color": DC_RED})
+    boxes.append({"title": f"🆕 Latest {label}", "description": new_text or "Nothing new", "color": DC_BLUE})
+    boxes.append({"title": f"⏳ Publishing next {label}", "description": soon_text or "No timers running", "color": DC_AMBER})
     totals = []
     for cc in _homes(cfg):
         here = [v for v in mine if v.get("country") == cc]
-        totals.append(f"{flag(cc)} {PLACES.get(cc, cc)}: **{len(here)}** listed · **{sum(1 for v in here if _due(v))}** counting down"
+        totals.append(f"`{cc}` **{len(here)}** listed · **{sum(1 for v in here if _due(v))}** counting down"
                       f" · **{sum(1 for v in here if v.get('published'))}** published")
-    fields.append(_field(f"📊 Total {label}", totals))
+    boxes.append({"title": f"📊 Total {label}", "description": "\n".join(totals), "color": DC_GREY})
     if gone7:
-        fields.append(_field("🗑️ Removed", [_line(v, f"<t:{v['removed']}:R>") for v in views["gone"][1][:gone7][:5]], gone7))
-    return {"title": f"📌 {_md(name)}", "description": "\n".join(sites + stats),
-            "color": DC_RED if hits else (DC_AMBER if down or due else DC_GREEN), "fields": fields,
-            "timestamp": _utc_iso(),
-            "footer": {"text": f"Updates after every check · timers are to the hour · v{read_version()}"}}
+        lines = [_line(v, f"<t:{v['removed']}:R>") for v in views["gone"][1][:gone7][:5]]
+        boxes.append({"title": f"🗑️ Removed ({gone7})", "color": DC_GREY,
+                      "description": "\n".join(lines + ([f"…and {gone7 - 5} more"] if gone7 > 5 else []))})
+    boxes[-1]["footer"] = {"text": f"Updates after every check · timers are to the hour · v{read_version()}"}
+    boxes[-1]["timestamp"] = _utc_iso()
+    return boxes
 
 
 def _make_board_channel(cfg, name):
@@ -635,7 +679,7 @@ def update_board(cfg, url, state):
         if not (_load().get(name) or {}).get("victims"):
             return False, "nothing on the board yet"
         key, h = _slug(name), _bot_headers(cfg)
-        payload = {"embeds": [build_board(cfg, name, state)], "components": _components(_list_buttons(cfg, name)),
+        payload = {"embeds": build_board(cfg, name, state), "components": _components(_list_buttons(cfg, name)),
                    "allowed_mentions": {"parse": []}}
         ent = (_dc_load_rt().get("boards") or {}).get(key)
         for _ in range(2):
@@ -718,7 +762,7 @@ def board_button(arg, inter_id, token, user):
 # ── Names from other webmon modules ──────────────────────────────
 # Imported at the BOTTOM on purpose (see webmon/__init__.py).
 from webmon.core import (  # noqa: E402
-    _safe, add_log, BOARD_FILE, DC_AMBER, DC_GREEN, DC_GREY, DC_RED, load_config, nickname_for,
+    _safe, add_log, BOARD_FILE, DC_AMBER, DC_BLUE, DC_GREEN, DC_GREY, DC_RED, load_config, nickname_for,
     read_version, url_to_filename,
 )
 from webmon.engine import card_records, start_manual_check  # noqa: E402

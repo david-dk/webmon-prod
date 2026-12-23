@@ -91,6 +91,15 @@ engine.save_snapshot = lambda url, html, cfg, do_screenshot=True, **k: _save(url
 fails = []
 
 
+def flat(boxes):
+    """The board's boxes as one: the first is the description, the rest are sections."""
+    return {**boxes[0], "fields": [{"name": e["title"], "value": e["description"]} for e in boxes[1:]], "boxes": boxes}
+
+
+def build(*a):
+    return flat(board.build_board(*a))
+
+
 def check(name, ok, info=""):
     print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"   {info}"))
     if not ok:
@@ -124,7 +133,7 @@ made = [c for c in CALLS if c[0] == "POST" and c[1].endswith("/guilds/7/channels
 check("#2027-board is made once", len(made) == 1)
 engine._check_one(CLEAR, cfg, state)
 check("...and shared by both addresses", len([c for c in CALLS if "2027-board" in str(c[2].get("name", ""))]) == 1)
-b = board.build_board(cfg, "2027", state)
+b = build(cfg, "2027", state)
 check("both addresses' victims counted once", "**5** listed" in b["description"], b["description"])
 check("victims already there aren't new", "**0** new today" in b["description"], b["description"])
 check("published + timers counted", "**3** counting down" in b["description"] and "**2** published" in b["description"], b["description"])
@@ -161,15 +170,16 @@ check("every victim is in the thread", all(n[0].replace("_", "\\_") in txt for n
 check("the thread is silent and within limits", all(c[2]["flags"] == 4096 and len(c[2]["embeds"][0]["description"]) <= 4096 for c in full))
 tg = [c for c in CALLS if "telegram" in c[1] and "2027 · 60 new" in str(c[2].get("text"))]
 check("Telegram: one message, same headline", len(tg) == 1 and len(tg[0][2]["text"]) < 4096)
-b = [c for c in CALLS if c[0] == "PATCH" and "/messages/" in c[1]][-1][2]["embeds"][0]
-size = len(b["title"]) + len(b["description"]) + len(b["footer"]["text"]) + sum(len(f["name"]) + len(f["value"]) for f in b["fields"])
-check("board within Discord's limits", size <= 6000 and all(0 < len(f["value"]) <= 1024 for f in b["fields"]), size)
+b = [c for c in CALLS if c[0] == "PATCH" and "/messages/" in c[1]][-1][2]["embeds"]
+size = sum(len(e["title"]) + len(e["description"]) + len(e.get("footer", {}).get("text", "")) for e in b)
+b = flat(b)
+check("board within Discord's limits", size <= 6000 and len(b["boxes"]) <= 10 and all(0 < len(f["value"]) <= 4096 for f in b["fields"]), size)
 check("board counts the drop", "**65** listed" in b["description"] and "**60** new today" in b["description"], b["description"])
 CALLS.clear()
 PAGES[CLEAR] = page(new + OLD)
 engine._check_one(CLEAR, cfg, state)
 check("the same drop on the clearnet copy isn't alerted again", not [c for c in CALLS if str(c[2].get("content", "")).startswith("🆕")])
-check("...or counted twice", "**65** listed" in board.build_board(cfg, "2027", state)["description"])
+check("...or counted twice", "**65** listed" in build(cfg, "2027", state)["description"])
 
 # ── Buttons ──
 def press(arg):
@@ -199,10 +209,10 @@ check("⏰ knows the deadline without asking", d is not None and abs(d["due"] - 
 gone = [o for o in OLD if o[0] != "PsychPlus"]
 PAGES[ONION] = page(state_new + gone)
 engine._check_one(ONION, cfg, state)
-check("still listed while the other address has it", "**65** listed" in board.build_board(cfg, "2027", state)["description"])
+check("still listed while the other address has it", "**65** listed" in build(cfg, "2027", state)["description"])
 PAGES[CLEAR] = page(state_new + gone)
 engine._check_one(CLEAR, cfg, state)
-dsc = board.build_board(cfg, "2027", state)["description"]
+dsc = build(cfg, "2027", state)["description"]
 check("removed once every address drops it", "**64** listed" in dsc and "**1** removed" in dsc, dsc)
 
 # ── 2.10.2: dates and names for victims listed before the board ──
@@ -218,14 +228,14 @@ st = {ONION: {"history": [{"ts": day_ago, "added": [long], "removed": []}]}}
 html = page([("hearing.com.au", "1h left", long), ("alpha.co.nz", "0h left"), ("Beta Co", "PUBLISHED|3 downloads"), ("Gamma Co", "9h left")])
 sc = core.effective_cfg(cfg, ONION)
 board.board_note(cfg, ONION, html, sc, None, st, False)
-b = board.build_board(cfg, "2027", st)
+b = build(cfg, "2027", st)
 check("an old alert that only had the write-up still dates the victim", "**0** new today · **1** this week" in b["description"], b["description"])
-check("the name is the whole name", "**Hearing Australia**" in str(b["fields"]), b["fields"])
+check("the name is the whole name", "Hearing Australia" in field(b, "Publishing next"), b["fields"])
 nx = field(b, "Publishing next").split("\n")
-check("0h left reads 'any minute now', on top", nx[0] == "**alpha.co.nz** 🇳🇿 · any minute now" and len(nx) == 2, nx)
+check("0h left reads 'any minute now', on top", nx[:3] == ["**any minute now**", "`NZ` alpha.co.nz", ""] and nx[3].startswith("**<t:") and nx[4:] == ["`AU` Hearing Australia"], nx)
 check("only AU and NZ in the lists", "Gamma" not in str(b["fields"]) and "Beta" not in str(b["fields"]))
-check("totals per country", field(b, "Total") == "🇦🇺 Australia: **1** listed · **1** counting down · **0** published\n"
-      "🇳🇿 New Zealand: **1** listed · **1** counting down · **0** published", field(b, "Total"))
+check("totals per country", field(b, "Total") == "`AU` **1** listed · **1** counting down · **0** published\n"
+      "`NZ` **1** listed · **1** counting down · **0** published", field(b, "Total"))
 check("no dangling words when there's nothing to say", not re.search(r"listed$|· $", "\n".join(f["value"] for f in b["fields"]), re.M))
 data = json.load(open(core.BOARD_FILE)); vs = data["2027"]["victims"]
 old = vs.pop("hearingaustralia"); old["name"] = "Hearing"; vs["hearing"] = old
@@ -237,6 +247,23 @@ v0 = json.load(open(core.BOARD_FILE)); [v0["2027"]["victims"][k].pop("published"
 json.dump(v0, open(core.BOARD_FILE, "w"))
 board.board_note(cfg, ONION, html, sc, None, st)
 check("already published before we could tell: no made-up time", json.load(open(core.BOARD_FILE))["2027"]["victims"]["betaco"]["published"] == 1)
+
+# ── 2.13: grouping ──
+now = int(time.time())
+def vic(n, cc, days, hit=False):
+    return {"id": n, "name": n, "country": cc, "due": [now + int(days * 86400), now + int(days * 86400) + 3600], "hit": hit}
+
+
+text, shown = board._grouped([vic("A", "AU", 2), vic("B", "NZ", 5.9), vic("C", "AU", 6.1), vic("fmg", "NZ", 6.2, True), vic("D", "AU", 8)], board._due)
+check("same time shown once, a row per country, 🚨 kept",
+      re.sub(r"<t:\d+:R>", "T", text) == "**T**\n`AU` A\n\n**T**\n`AU` C\n`NZ` B, fmg 🚨\n\n**T**\n`AU` D", text)
+text, shown = board._grouped([vic(f"A fairly long company name {i}", "AU", 6) for i in range(200)], board._due)
+check("a very long list is cut between names", len(text) <= 1600 and text.endswith(f"…and {200 - len(shown)} more"), text[-80:])
+keep, cfg["keywords"] = cfg["keywords"], ["hearing", "gamma"]
+b = build(cfg, "2027", st)
+check("keyword box only for matches outside the lists", "Gamma" in field(b, "Keyword") and "Hearing" not in field(b, "Keyword")
+      and "Hearing Australia 🚨" in field(b, "Publishing next"), b["fields"])
+cfg["keywords"] = keep
 
 # ── 2.12: deadline changed, 1 hour reminder ──
 os.remove(core.BOARD_FILE)

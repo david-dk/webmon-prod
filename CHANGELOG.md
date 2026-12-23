@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.13.0 (2026-12-23)
+
+- #2027-board: each section has its own box, so there is a gap between them.
+- Latest and Publishing next show each time once ("in 6 days") with the names
+  under it, one row for AU and one for NZ.
+- AU and NZ are written out instead of flags, on the board, in its button lists
+  and in batch and deadline alerts: the two flags look the same at that size.
+- A keyword match in those lists has a 🚨 there. The separate keyword box only
+  appears for matches that aren't in them.
+
 ## v2.12.0 (2026-12-22)
 
 For 2027 victims in Australia or New Zealand, or matching a keyword:
