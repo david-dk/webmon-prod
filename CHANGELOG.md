@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.14.0 (2026-12-24)
+
+- #2027-board: Latest and Publishing next are lists, one victim per line under
+  each time, instead of names in a row. Separate boxes and order are unchanged.
+- Flags are back in place of AU / NZ letters, on the board, in its button lists
+  and in batch and deadline alerts.
+
 ## v2.13.0 (2026-12-23)
 
 - #2027-board: each section has its own box, so there is a gap between them.

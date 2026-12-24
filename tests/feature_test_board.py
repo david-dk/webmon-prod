@@ -232,10 +232,10 @@ b = build(cfg, "2027", st)
 check("an old alert that only had the write-up still dates the victim", "**0** new today · **1** this week" in b["description"], b["description"])
 check("the name is the whole name", "Hearing Australia" in field(b, "Publishing next"), b["fields"])
 nx = field(b, "Publishing next").split("\n")
-check("0h left reads 'any minute now', on top", nx[:3] == ["**any minute now**", "`NZ` alpha.co.nz", ""] and nx[3].startswith("**<t:") and nx[4:] == ["`AU` Hearing Australia"], nx)
+check("0h left reads 'any minute now', on top", nx[:3] == ["**any minute now**", "🇳🇿 alpha.co.nz", ""] and nx[3].startswith("**<t:") and nx[4:] == ["🇦🇺 Hearing Australia"], nx)
 check("only AU and NZ in the lists", "Gamma" not in str(b["fields"]) and "Beta" not in str(b["fields"]))
-check("totals per country", field(b, "Total") == "`AU` **1** listed · **1** counting down · **0** published\n"
-      "`NZ` **1** listed · **1** counting down · **0** published", field(b, "Total"))
+check("totals per country", field(b, "Total") == "🇦🇺 **1** listed · **1** counting down · **0** published\n"
+      "🇳🇿 **1** listed · **1** counting down · **0** published", field(b, "Total"))
 check("no dangling words when there's nothing to say", not re.search(r"listed$|· $", "\n".join(f["value"] for f in b["fields"]), re.M))
 data = json.load(open(core.BOARD_FILE)); vs = data["2027"]["victims"]
 old = vs.pop("hearingaustralia"); old["name"] = "Hearing"; vs["hearing"] = old
@@ -255,8 +255,8 @@ def vic(n, cc, days, hit=False):
 
 
 text, shown = board._grouped([vic("A", "AU", 2), vic("B", "NZ", 5.9), vic("C", "AU", 6.1), vic("fmg", "NZ", 6.2, True), vic("D", "AU", 8)], board._due)
-check("same time shown once, a row per country, 🚨 kept",
-      re.sub(r"<t:\d+:R>", "T", text) == "**T**\n`AU` A\n\n**T**\n`AU` C\n`NZ` B, fmg 🚨\n\n**T**\n`AU` D", text)
+check("same time shown once, one name per line, 🚨 kept",
+      re.sub(r"<t:\d+:R>", "T", text) == "**T**\n🇦🇺 A\n\n**T**\n🇳🇿 B\n🇦🇺 C\n🇳🇿 fmg 🚨\n\n**T**\n🇦🇺 D", text)
 text, shown = board._grouped([vic(f"A fairly long company name {i}", "AU", 6) for i in range(200)], board._due)
 check("a very long list is cut between names", len(text) <= 1600 and text.endswith(f"…and {200 - len(shown)} more"), text[-80:])
 keep, cfg["keywords"] = cfg["keywords"], ["hearing", "gamma"]

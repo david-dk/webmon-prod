@@ -66,11 +66,6 @@ def board_urls(cfg, name):
 PLACES = {"AU": "Australia", "NZ": "New Zealand"}
 
 
-def _cc(country):
-    """2.13: AU and NZ in letters. Their flags look the same at Discord's size."""
-    return country if country in PLACES else flag(country)
-
-
 def _homes(cfg):
     """The countries this board is about, e.g. ["AU", "NZ"]."""
     return [c for c in re.split(r"[^A-Z]+", str(cfg.get("discord_board_countries") or "AU, NZ").upper()) if len(c) == 2] or ["AU"]
@@ -306,7 +301,7 @@ def batch_headline(cfg, url, items):
 
 def _item_line(it, detail=False):
     emoji = "🚨" if it.get("hit") else ITEM_STYLE[it["type"]][0]
-    bits = [f"{emoji} **{_md(_trim(it['name'], 70))}**" + (f" {_cc(it.get('country'))}" if _cc(it.get("country")) else "")]
+    bits = [f"{emoji} **{_md(_trim(it['name'], 70))}**" + (f" {flag(it.get('country'))}" if flag(it.get("country")) else "")]
     if detail and it.get("domain") and _alnum(it["domain"]) != _alnum(it["name"]):
         bits.append(_md(it["domain"]))
     if it.get("size"):
@@ -496,7 +491,7 @@ def board_reminders(cfg=None):
 
 def _line(v, when=None):
     bits = [("🚨 " if v.get("hit") else "") + f"**{_md(_trim(v['name'], 60))}**"
-            + (f" {_cc(v.get('country'))}" if _cc(v.get("country")) else "")]
+            + (f" {flag(v.get('country'))}" if flag(v.get("country")) else "")]
     if when:
         bits.append(when)
     return " · ".join(bits)
@@ -552,9 +547,10 @@ def _span(secs):
 
 
 def _grouped(vs, when, cap=1500):
-    """Victims under their shared time, one row per country:
+    """Victims under their shared time, one name per line (2.14):
         in 6 days
-        AU  Amana Living, Warrigal
+        🇦🇺 Amana Living
+        🇦🇺 Warrigal
     vs is in display order. Returns (text, the victims that fitted)."""
     now, groups = _now_epoch(), []
     for v in vs:
@@ -567,19 +563,18 @@ def _grouped(vs, when, cap=1500):
         groups[-1][2].append(v)
     blocks, shown, size = [], [], 0
     for _, words, members in groups:
-        rows, full = {}, False
+        rows, full = [], False
         for v in members:
-            text = _md(_trim(v["name"], 60)) + (" 🚨" if v.get("hit") else "")
+            text = f"{flag(v.get('country'))} {_md(_trim(v['name'], 60))}".strip() + (" 🚨" if v.get("hit") else "")
             if size + len(text) + 40 > cap:
                 full = True
                 break
-            rows.setdefault(v.get("country") or "", []).append(text)
-            size += len(text) + 2
+            rows.append(text)
+            size += len(text) + 1
             shown.append(v)
         if rows:
-            size += len(words) + 12
-            blocks.append("\n".join([f"**{words}**"] + [f"`{cc}` " * bool(cc) + ", ".join(names)
-                                                        for cc, names in sorted(rows.items())]))
+            size += len(words) + 6
+            blocks.append("\n".join([f"**{words}**"] + rows))
         if full:
             break
     if len(vs) > len(shown):
@@ -629,7 +624,7 @@ def build_board(cfg, name, state):
     totals = []
     for cc in _homes(cfg):
         here = [v for v in mine if v.get("country") == cc]
-        totals.append(f"`{cc}` **{len(here)}** listed · **{sum(1 for v in here if _due(v))}** counting down"
+        totals.append(f"{flag(cc)} **{len(here)}** listed · **{sum(1 for v in here if _due(v))}** counting down"
                       f" · **{sum(1 for v in here if v.get('published'))}** published")
     boxes.append({"title": f"📊 Total {label}", "description": "\n".join(totals), "color": DC_GREY})
     if gone7:
