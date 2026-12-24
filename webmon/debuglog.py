@@ -33,7 +33,7 @@ import shutil
 import zipfile
 from datetime import datetime
 
-from webmon.core import APP_VERSION, add_log, url_to_filename
+from webmon.core import APP_VERSION, BOARD_FILE, add_log, url_to_filename
 
 DEBUG_DIR = os.path.expanduser(os.environ.get("WEBMON_DEBUG_DIR", "~/webmon_debug"))
 EVENTS = os.path.join(DEBUG_DIR, "events.jsonl")
@@ -140,6 +140,8 @@ def bundle(match, last=5):
     n = 0
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("events.jsonl", "".join(lines[-2000:]))
+        if os.path.exists(BOARD_FILE):                 # 2.14.1: who the live board thinks is listed
+            z.write(BOARD_FILE, "boards.json")
         for sd in dirs:
             base = os.path.join(DEBUG_DIR, sd)
             if not os.path.isdir(base):

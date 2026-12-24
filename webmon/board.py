@@ -25,6 +25,7 @@ DAY = 86400
 DUE_SLACK = 2 * 3600        # a timer has to move by more than this to count as a new deadline
 SAME_TIME = 4500            # two readings of one timer are at most about an hour apart
 REMIND_TOGETHER = 600       # victims due within 10 minutes of each other share a reminder
+VOUCH_SECS = 3 * 3600       # how long another address's last look counts
 REMOVED_KEEP_DAYS = 30
 PAGE_CHARS = 3600           # one page of a list (an embed holds 4096)
 LINES_PER_PAGE = 25
@@ -160,8 +161,9 @@ def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
             fresh = v is None and not seeding
             if v is None:
                 v = vs[k] = {"first": now if fresh else None, "urls": {}}
-            elif v.pop("removed", None):
+            elif v.pop("removed", None) and not v.pop("quiet", None):
                 v["first"] = now                      # listed again
+            v.pop("miss", None)
             if not v.get("first") and not v.get("looked"):
                 known = _history_seen(state, url, cards) if known is None else known
                 v["first"], v["looked"] = known.get(i), True
@@ -194,14 +196,35 @@ def board_note(cfg, url, html, scfg, items=None, state=None, rebaseline=False):
             if not v or v["urls"].get(url) == seen:
                 continue
             v["urls"].pop(url, None)
-            if not any(ts == pages.get(u) for u, ts in v["urls"].items()):
-                v["removed"] = now
+        # 2.14.1: gone from this page? Another address only vouches for a victim
+        # while it is still in webmon and was read recently: one old look at the
+        # clearnet copy kept removed victims on the board for good.
+        mine = set(board_urls(cfg, name))
+        vouch = lambda v: any(u != url and u in mine and ts == pages.get(u) and now - ts < VOUCH_SECS
+                              for u, ts in v["urls"].items())
+        lost = []
+        for v in vs.values():
+            if seeding or v.get("removed") or v["urls"].get(url) == seen or vouch(v):
+                continue
+            if url in v["urls"]:                      # no removal was reported: be sure first
+                v["miss"] = v.get("miss", 0) + 1
+                if v["miss"] < 2:
+                    continue
+                lost.append(dict(v))
+                v["urls"].pop(url)
+            elif not any((it.get("type") == "removed" and _vid(it.get("name")) == _vid(v["name"])) for it in items or []):
+                v["quiet"] = True                     # alerted earlier, or only ever on the other address
+            v["removed"] = now
         for k in list(vs):
             if (not vs[k]["urls"] and not vs[k].get("removed")) or now - (vs[k].get("removed") or now) > REMOVED_KEEP_DAYS * DAY:
                 vs.pop(k)
         _save(data)
     if moved:
         _safe(notify_moved, cfg, url, name, moved)
+    if lost and cfg.get("discord_alert_removals", True):
+        lost.sort(key=lambda v: (v.get("country") not in _homes(cfg), v["name"].lower()))
+        add_log("ALERT", f"🗑️ {name}: no longer listed: {_names(lost)}")
+        _safe(_announce, cfg, url, f"🗑️ {name} · Removed · {_names(lost)}", [_line(v) for v in lost], DC_GREY, "Removed")
 
 
 def _victims(cfg, name):
@@ -396,10 +419,10 @@ def _names(vs):
     return ", ".join(v["name"] for v in vs[:3]) + (f" +{len(vs) - 3} more" if len(vs) > 3 else "")
 
 
-def _announce(cfg, url, head, lines, color):
+def _announce(cfg, url, head, lines, color, who="Deadline"):
     """One short alert, to the same places as this site's other alerts."""
     embed = {"description": _trim("\n".join(lines), 4000), "color": color, "footer": _footer(), "timestamp": _utc_iso()}
-    payload = {"content": head, "embeds": [embed], "username": "Deadline"}
+    payload = {"content": head, "embeds": [embed], "username": who}
     comps = _components([_btn("🔍", "Check site now", f"c:{url_to_filename(url)[:12]}")]) if _bot_can_post(cfg) else None
     sent = False
     if _dc_enabled(cfg):

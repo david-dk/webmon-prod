@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.14.1 (2026-12-24)
+
+- Fix: a victim taken off 2027 could stay on #2027-board (ForHealth). One old
+  look at the other address counted as "still listed" for good, even when that
+  address was down or deleted from webmon. It now counts for 3 hours at most.
+- A victim missing from the page on two checks in a row is moved to Removed,
+  with an alert if none was sent, also when webmon took it for "moved to page 2".
+- The debug bundle includes the board's list.
+
 ## v2.14.0 (2026-12-24)
 
 - #2027-board: Latest and Publishing next are lists, one victim per line under

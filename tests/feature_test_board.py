@@ -323,6 +323,35 @@ PAGES[ONION] = page(state_new + gone); os.remove(core.BOARD_FILE); PAGES[CLEAR] 
 for u in (ONION, CLEAR):
     engine._check_one(u, cfg, state)
 
+# ── 2.14.1: removed victims don't stick ──
+def gone_test(clock=0, urls=None, items=None, times=1):
+    """Listed on both addresses, then gone from the onion page."""
+    os.path.exists(core.BOARD_FILE) and os.remove(core.BOARD_FILE)
+    rest = [(US, "5h left"), (NZ, "5h left"), ("Other Co", "5h left")]
+    both, left, c2 = page([(FH, "5h left")] + rest), page(rest), {**cfg, "urls": urls or cfg["urls"]}
+    board.board_note(cfg, CLEAR, both, sc, None, st)
+    board.board_note(cfg, ONION, both, sc, None, st)
+    CALLS.clear()
+    real = board._now_epoch
+    for i in range(times):
+        board._now_epoch = lambda: int(time.time()) + clock + i * 600
+        board.board_note(c2, ONION, left, sc, items if i == 0 else None, st)
+    board._now_epoch = real
+    v = json.load(open(core.BOARD_FILE))["2027"]["victims"]["forhealthgroupaustralia"]
+    return bool(v.get("removed")), len([c for c in CALLS if "Removed" in str(c[2].get("content") or c[2].get("text"))])
+
+
+item = [{"type": "removed", "name": FH}]
+check("the other address was just read and has it: stays", gone_test(items=item, times=3) == (False, 0))
+check("...its look is hours old (down): removed, no second alert", gone_test(clock=4 * 3600, items=item) == (True, 0))
+check("...it was deleted from webmon: removed, no second alert", gone_test(urls=[ONION], items=item) == (True, 0))
+check("missing once, nothing reported: wait", gone_test(urls=[ONION]) == (False, 0))
+check("missing twice: removed, one alert per channel", gone_test(urls=[ONION], times=4) == (True, 3), gone_test(urls=[ONION], times=4))
+os.remove(core.BOARD_FILE)
+PAGES[ONION] = page(state_new + gone); PAGES[CLEAR] = PAGES[ONION]
+for u in (ONION, CLEAR):
+    engine._check_one(u, cfg, state)
+
 # ── Things going wrong ──
 PAGES[CLEAR] = None
 CALLS.clear()
