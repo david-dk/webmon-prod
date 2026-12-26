@@ -178,14 +178,24 @@ def render_page(url, cfg, screenshot_path=None):
                         if not page.query_selector(prof["detect"]):
                             continue
                         page.wait_for_function(
-                            "([sel, n]) => document.querySelectorAll(sel).length >= n",
-                            arg=[psel, pn],
+                            # 2.16: or it turned out to be a single post, which has no list
+                            "([sel, n, post]) => document.querySelectorAll(sel).length >= n || document.querySelector(post)",
+                            arg=[psel, pn, POST_SEL],
                             timeout=int(pset.get("render_wait_timeout_ms", 60000)),
                         )
                         page.wait_for_timeout(1500)   # let the rest of the list land
                     except Exception:
                         pass   # bounded; the retry loop + min-blocks guard handle it
                     break
+
+            # 2.16: the file list on an INC post comes from another onion address, later.
+            try:
+                if page.query_selector(POST_SEL) and page.query_selector(BOX_SEL):
+                    page.eval_on_selector(BOX_SEL, "e => e.scrollIntoView()")
+                    page.wait_for_function(READY_JS, arg=BOX_SEL, timeout=int(cfg.get("file_list_wait_ms", 90000)))
+                    page.wait_for_timeout(1000)
+            except Exception:
+                pass   # still loading: noted as "can't be read", never as empty
 
             html = page.content()
 
@@ -576,7 +586,7 @@ def extract_content(html, cfg):
     # When a site defines block_selectors, the blocks ARE the content: hash
     # exactly what the diff compares. This keeps the hash stable against page
     # furniture (e.g. INC's per-row view counters) that plain get_text includes.
-    if cfg.get("block_selectors") or cfg.get("auto_cards"):
+    if cfg.get("block_selectors") or cfg.get("auto_cards") or cfg.get("post_page"):
         return "\n".join(segment_blocks(html, cfg))
     soup = BeautifulSoup(html, "html.parser")
     for sel in cfg.get("ignore_selectors", []):
@@ -675,6 +685,20 @@ def _is_noise_block(text):
 # explicit block_selectors / api_url of its own. Can also be forced with
 # "profile": "<name>" in that site's entry under "sites".
 SITE_PROFILES = {
+    # 2.16: one post on INC's new blog. Checked before the list page, which has
+    # the same header. Read by webmon/incpost.py.
+    "inc_post": {
+        "label": "INC blog (single post)",
+        "hint": "ArticleReport__Head",
+        "detect": '[class*="ArticleReport__Head"]',
+        "settings": {
+            "post_page": True,
+            "render_min_blocks": 2,
+            "render_attempts": 3,
+            "render_retry_delay_ms": 12000,
+            "new_circuit_between_attempts": True,
+        },
+    },
     # INC's new blog ("INC | Blog", Next.js + styled-components, Nov 2026).
     # Each post is <a class="PostCard__Card-…"> with a title (victim name),
     # an excerpt, and a footer with the date and a view counter. The view
@@ -719,6 +743,10 @@ def detect_profile(html):
 def with_profile(cfg, html):
     """cfg with an auto-detected profile applied, if the site doesn't already
     define its own extraction."""
+    if cfg.get("profile") == "inc_news" and detect_profile(html) == "inc_post":
+        # 2.16: only the shared header had loaded on the first try, so it looked like the list
+        rest = {k: v for k, v in cfg.items() if k not in SITE_PROFILES["inc_news"]["settings"]}
+        return {**rest, **SITE_PROFILES["inc_post"]["settings"], "profile": "inc_post"}
     if cfg.get("api_url") or cfg.get("block_selectors") or cfg.get("profile"):
         return cfg
     name = detect_profile(html)
@@ -749,6 +777,8 @@ def segment_blocks(html, cfg):
     sets between checks surfaces genuinely new content instead of a wall of
     text. Respects ignore_selectors and watch_selectors when present.
     """
+    if cfg.get("post_page"):
+        return post_blocks(html)
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
@@ -1188,6 +1218,9 @@ def process_url(url, cfg, state, manual=False, addr=None):
                 add_log("INFO", f"{label}: switched to a fresh Tor circuit for the next try")
         time.sleep(max(0, int(scfg.get("render_retry_delay_ms", 5000))) / 1000)
 
+    if scfg.get("post_page"):                    # 2.16: a file list that didn't load isn't an empty one
+        html, _post_files[url] = keep_files(html, old_html)
+
     content = extract_content(html, scfg)
     h = content_hash(content)
     prev = state.get(url) or {}
@@ -1285,7 +1318,7 @@ def process_url(url, cfg, state, manual=False, addr=None):
 
         # 2.10: a site just added whose page is suddenly much longer on the second
         # look had only partly loaded on the first. That isn't a batch of victims.
-        if unconfirmed and len(added_all) >= max(5, len(old_blocks) // 3):
+        if unconfirmed and not scfg.get("post_page") and len(added_all) >= max(5, len(old_blocks) // 3):
             save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
             state[url] = {**prev, "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now,
                           "status": "baseline"}
@@ -1307,7 +1340,7 @@ def process_url(url, cfg, state, manual=False, addr=None):
                         "truncated": max(len(a2), len(r2)) > MAX_DIFF_BLOCKS}
 
         # 2.4.1: entries that only slid onto the next page aren't "removed".
-        if cfg.get("ignore_paged_out", True) and diff["removed"] and diff["added"]:
+        if cfg.get("ignore_paged_out", True) and diff["removed"] and diff["added"] and not scfg.get("post_page"):
             full = {"added": [_clip(b) for b in added_all], "removed": [_clip(b) for b in removed_all]}
             drop = set(_safe(paged_out_blocks, old_html, html, scfg, full, addr) or [])
             if drop:
@@ -1335,7 +1368,7 @@ def process_url(url, cfg, state, manual=False, addr=None):
         # connection, requests fallback showing only a title) rather than a
         # real mass-deletion. Fires even if the shell left one stray block
         # (e.g. just "Lynx"). Keep the baseline, don't alert, don't overwrite.
-        if (old_blocks and len(old_blocks) >= 4
+        if (old_blocks and len(old_blocks) >= 4 and not scfg.get("post_page")
                 and len(new_blocks) <= max(1, len(old_blocks) // 3)):
             add_log("WARN", f"{label}: page didn't load fully this time "
                             f"(only {len(new_blocks)} of ~{len(old_blocks)} items came through) - "
@@ -1424,7 +1457,7 @@ def process_url(url, cfg, state, manual=False, addr=None):
 
         # 2.0: what the change means, victim by victim (presentation only)
         items = []
-        if cfg.get("discord_smart_alerts", True):
+        if cfg.get("discord_smart_alerts", True) and not scfg.get("post_page"):   # lines of one post, not victims
             full = {**diff, "added": [_clip(b) for b in added_all], "removed": [_clip(b) for b in removed_all]}
             items = _safe(describe_change, old_html, html, scfg, full, addr, now) or []
         # 2.8: a site with its own live board: note who is on the page (and their
@@ -1481,6 +1514,7 @@ def process_url(url, cfg, state, manual=False, addr=None):
 
 
 MIRROR_WINDOW_HOURS = 72
+_post_files = {}       # 2.16: url -> what an INC post's file list said in the check in progress
 _seen_pages = {}       # 2.15: url -> (html, site cfg, address), for Client Watch and watched posts
 _board_pages = {}      # 2.8: url -> (html, site cfg) of the check in progress, for the live board
 
@@ -1543,6 +1577,7 @@ def _check_one(url, cfg, state, manual=False):
         try:
             _board_pages.pop(url, None)
             _seen_pages.pop(url, None)
+            _post_files.pop(url, None)
             result = check_site(url, cfg, state, manual=manual)
             record_check(state, url, result != "error")
             page = _board_pages.pop(url, None)
@@ -1551,6 +1586,11 @@ def _check_one(url, cfg, state, manual=False):
             seen = _seen_pages.pop(url, None)
             if seen and result in ("ok", "baseline", "changed"):
                 _safe(note_page, cfg, url, *seen)
+            files = _post_files.pop(url, None)
+            if files and result in ("ok", "baseline", "changed"):
+                if files["state"] == "files" and ((state.get(url) or {}).get("files") or {}).get("state") != "files" and seen:
+                    _safe(debug_record, cfg, seen[1], url, "files", "", seen[0], note=f'{len(files["files"])} listed')
+                _safe(note_files, cfg, url, files, state)
         finally:
             _release_check(url)
     except Exception as e:
@@ -1709,6 +1749,7 @@ from webmon.discord_channels import (
 from webmon.debuglog import debug_event, debug_record  # noqa: E402
 from webmon.board import batch_headline, board_enrich, board_note, update_board  # noqa: E402
 from webmon.clients import note_page, update_client_board  # noqa: E402
+from webmon.incpost import BOX_SEL, keep_files, note_files, post_blocks, POST_SEL, READY_JS  # noqa: E402
 from webmon.records import (
     describe_change, flag, paged_out_blocks, save_boxes,
 )  # noqa: E402

@@ -1070,6 +1070,13 @@ function isPaused(url) { return (CFG.paused_urls || []).includes(url); }
 function siteCfg(url) { return (CFG.sites || {})[url] || {}; }
 function isPriority(url) { return !!siteCfg(url).priority; }
 function isApi(url) { return !!(siteCfg(url).api_url || ''); }
+// 2.16: the file list on a single INC post
+function filesBadge(f) {
+    if (!f) return '';
+    if (f.fails >= 3) return '<span class="url-status changed" title="The post loads but its file list does not. Check it in Tor Browser">files: can\'t read</span>';
+    if (f.state === 'files') return `<span class="url-status priority" title="Files are listed on this post">\ud83d\udcc2 ${+f.n} file${f.n === 1 ? '' : 's'}</span>`;
+    return f.state === 'empty' ? '<span class="url-status ok" title="The file list loaded and has nothing in it">files: empty</span>' : '<span class="url-status api">files: not read yet</span>';
+}
 function priorityUrls() { return (CFG.urls || []).filter(isPriority); }
 
 // ─── Config ───
@@ -1162,6 +1169,7 @@ function renderUrls() {
                         ${prio ? '<span class="url-status priority" title="Every change escalates to the keyword channel + HA webhook">\ud83d\udea8 priority</span>' : ''}
                         ${isApi(url) ? '<span class="url-status api" title="Diffed from the site JSON API, not a rendered page">api</span>' : ''}
                         ${rlBadge(url, i)}
+                        ${filesBadge(s.files)}
                         CHECKED: ${lastChecked} &nbsp;|&nbsp; CHANGED: ${lastChanged}
                     </div>
                 </div>

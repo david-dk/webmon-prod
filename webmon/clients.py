@@ -243,6 +243,10 @@ def read_posts(raw, scfg, addr, seen):
     if scfg.get("api_url"):
         return _api_posts(raw, scfg, seen)
     cfg = with_profile(scfg, raw)
+    if cfg.get("post_page"):                               # 2.16: one INC post; its files are the data
+        blocks = post_blocks(raw)
+        files = [b for b in blocks if b.startswith("File: ")]
+        return [_post(record_facts(blocks[:1], addr, seen), blocks, blocks[:1], None, bool(files), "")] if blocks else []
     ignore_text = {s.strip().lower() for s in cfg.get("ignore_text", []) if s.strip()}
     rows = []                                              # (lines, blocks, elements)
     if cfg.get("block_selectors") or cfg.get("auto_cards"):
@@ -1010,6 +1014,7 @@ from webmon import engine as wm_engine  # noqa: E402  (monitor_running changes a
 from webmon.backup import address_cfg, backup_of  # noqa: E402
 from webmon.records import _alnum, extract_records, record_facts  # noqa: E402
 from webmon.telegram import kw_hit  # noqa: E402
+from webmon.incpost import post_blocks  # noqa: E402
 from webmon.board import _narrow, DUE_SLACK  # noqa: E402
 from webmon.deadlines import (  # noqa: E402
     add_deadline, clean_label, DEADLINE_STAGES, DISCORD_API, entry_key, list_deadlines, parse_deadline,

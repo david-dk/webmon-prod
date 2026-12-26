@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.16.0 (2026-12-26)
+
+- Fix: a single post on INC's new blog showed as down. It has the same header as
+  the list page, so webmon waited for a list that isn't there. It is now read as
+  a post: name, details, write-up, number of photos and file list. Other sites
+  and INC's list page are read as before, with no new baseline.
+- New: a loud alert when files appear in a post's file list, with the names and
+  sizes shown, also if they are already there on the first check. Later changes
+  to the list are normal change alerts. webmon never opens or downloads them.
+- The list comes from another onion address, so webmon waits up to 90 seconds
+  for it ("file_list_wait_ms"). A list that didn't load is never taken for an
+  empty one. After 3 checks in a row you're told it can't be read.
+- The site's row shows the file list: empty, number of files, or not read.
+- New webmon/incpost.py and tests/feature_test_incpost.py.
+
 ## v2.15.0 (2026-12-26)
 
 - New: Client Watch, at the top of the main page. One row per client: name,

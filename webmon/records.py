@@ -149,7 +149,7 @@ def extract_records(raw, cfg, prep=None):
     if not raw:
         return []
     cfg2 = cfg if cfg.get("api_url") else with_profile(cfg, raw)
-    if cfg2.get("api_url") or cfg2.get("block_selectors") or cfg2.get("auto_cards"):
+    if cfg2.get("api_url") or cfg2.get("block_selectors") or cfg2.get("auto_cards") or cfg2.get("post_page"):
         # auto_cards: one block per card already ("NAME | description"), but a
         # page with no card layout falls back to plain leaf blocks: same split works.
         return [{"lines": [p.strip() for p in b.split(" | ") if p.strip()] or [b], "blocks": [b], "sig": "block"}

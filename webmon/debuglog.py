@@ -39,7 +39,7 @@ DEBUG_DIR = os.path.expanduser(os.environ.get("WEBMON_DEBUG_DIR", "~/webmon_debu
 EVENTS = os.path.join(DEBUG_DIR, "events.jsonl")
 EVENTS_MAX = 5 * 1024 * 1024
 _SETTING_KEYS = ("api_url", "api_format", "profile", "auto_cards", "block_selectors", "block_fields",
-                 "watch_selectors", "ignore_selectors", "ignore_text", "use_browser", "render_min_blocks")
+                 "watch_selectors", "ignore_selectors", "ignore_text", "use_browser", "render_min_blocks", "post_page")
 
 
 def _on(cfg):

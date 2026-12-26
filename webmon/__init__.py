@@ -17,6 +17,7 @@ Modules:
   board             2.8 live board for one group (#2027-board) and batch alerts
   backup            2.10 a second address, checked when the first one fails
   clients           2.15 Client Watch, watched posts and #client-watch
+  incpost           2.16 a single INC post and its file list
   moves             2.9 change a site's address, keeping its data
   web               Flask dashboard, routes, in-app updater, main()
 """
