@@ -1,5 +1,272 @@
 # Changelog
 
+## v2.15.0 (2026-12-26)
+
+- New: Client Watch, at the top of the main page. One row per client: name,
+  group, and status (time left, data published, timer ended, posted, can't
+  check, removed, not posted), soonest first. It reads everything listed on
+  each page, so a client who was already posted shows too.
+- The group is a dropdown: one group, all groups you monitor, or all groups plus
+  ransomware.live (searched once a day per client). It only sets what the row
+  shows. Alerts still cover every site.
+- Your keywords are the clients. They moved there from Settings › Keywords,
+  which keeps the alert switch and channel. Nothing to re-enter.
+- Click a client for the post, its history, CHECK NOW and RESET ALERT.
+- Names: spaces, hyphens and dots don't matter, and * stands for anything short
+  in between ("acme*medical" finds Acme Family Medical). Same for alerts.
+- New: watch a post without typing the time. ⏰ reads the site's own timer,
+  including ones webmon leaves out of its page text, and opens the post's own
+  page if the list has none. It asks for a time only if there is no timer.
+- ⏰ WATCH A POST picks any post listed now, or takes its link (only on sites you
+  monitor). Watched posts share the Client Watch table; the Deadlines card is gone.
+- A watched post is read again on every check: alerts when its timer is extended
+  or cut short, when it's published, and when it's gone for two checks.
+- Extra checks while a watched post is nearly due: every 10 minutes in the last 6
+  hours, every 5 in the last hour and up to 6 hours after. They wait for any
+  other check to finish.
+- New: #client-watch, made by the bot: the same table as one live message, edited
+  when a status changes. Off: Settings › Discord › "Bot makes #client-watch".
+- Fix: an old date in a write-up could be taken as a post's deadline.
+- Fix: settings and history files are swapped in whole, so nothing reads half a
+  file while it is being saved.
+- New webmon/clients.py and tests/feature_test_clients.py.
+
+## v2.14.1 (2026-12-24)
+
+- Fix: a victim taken off 2027 could stay on #2027-board (ForHealth). One old
+  look at the other address counted as "still listed" for good, even when that
+  address was down or deleted from webmon. It now counts for 3 hours at most.
+- A victim missing from the page on two checks in a row is moved to Removed,
+  with an alert if none was sent, also when webmon took it for "moved to page 2".
+- The debug bundle includes the board's list.
+
+## v2.14.0 (2026-12-24)
+
+- #2027-board: Latest and Publishing next are lists, one victim per line under
+  each time, instead of names in a row. Separate boxes and order are unchanged.
+- Flags are back in place of AU / NZ letters, on the board, in its button lists
+  and in batch and deadline alerts.
+
+## v2.13.0 (2026-12-23)
+
+- #2027-board: each section has its own box, so there is a gap between them.
+- Latest and Publishing next show each time once ("in 6 days") with the names
+  under it, one row for AU and one for NZ.
+- AU and NZ are written out instead of flags, on the board, in its button lists
+  and in batch and deadline alerts: the two flags look the same at that size.
+- A keyword match in those lists has a 🚨 there. The separate keyword box only
+  appears for matches that aren't in them.
+
+## v2.12.0 (2026-12-22)
+
+For 2027 victims in Australia or New Zealand, or matching a keyword:
+
+- An alert when the group changes a timer: "⏰ 2027 · Deadline extended ·
+  ForHealth Group Australia", with the old and new time. Moves under 2 hours are
+  ignored (the site only shows whole hours). A reminder set by hand with ⏰
+  follows the new time, for any victim.
+- A reminder 1 hour before a timer runs out. Victims due together share one, and
+  a changed deadline gets a new reminder.
+- Both go to Discord and Telegram, like other alerts. Off:
+  "discord_board_deadline_alerts", "discord_board_reminders".
+
+## v2.11.0 (2026-12-22)
+
+- #2027-board is now about Australia and New Zealand, in this order: keyword
+  matches, latest (up to 15), publishing next (up to 15), then totals for each
+  country. The worldwide "Publishing next" is gone from the board; the buttons
+  still list everyone.
+- The Australia button is now AU + NZ. Batch alerts count and list both first.
+- "discord_board_countries" replaces "discord_board_country".
+
+## v2.10.3 (2026-12-22)
+
+- Fix: 2027's timers were still missing where the saved config has
+  ".countdown-timer" in ignore_selectors (added in May for Qilin). That list
+  applies to every site. Card sites now skip timer entries in it; other sites
+  use it as before. Nothing to change in the config.
+- The log warns when a board's victims have no timer or PUBLISHED label at all.
+
+## v2.10.2 (2026-12-22)
+
+- Fix: 2027's timers never reached #2027-board ("0 counting down"), and a
+  victim turning PUBLISHED sent no alert. Both sit in a .countdown-timer, which
+  webmon removes from every page before reading it. Card sites keep it now; the
+  ticking hours are still dropped, so they don't alert. No re-baseline.
+- A card's own PUBLISHED label now always gives a "Data published" alert, also
+  when the write-up already used that word.
+- Names: "MatchWorks’" -> "MatchWorks", "Hearing" -> "Hearing Australia",
+  "Legal Aid" -> "Legal Aid NSW". The board keeps one entry when a name improves.
+- Board: victims listed before it started get their date from the change
+  history, also where the old alert only had the write-up. Ones already
+  published are not given a made-up time.
+- Board layout: Publishing next above the country list, soonest first, two short
+  lines of totals, no empty sections, no repeated flags or "listed".
+- The board test uses the real page's markup.
+
+## v2.10.1 (2026-12-22)
+
+- 🔗 dialog: the MAIN and BACKUP buttons next to ransomware.live's URLs now show
+  what is chosen (green with a tick). Tap to choose, tap a chosen BACKUP again
+  to clear it. Choosing a URL already used for the other one swaps them.
+
+## v2.10.0 (2026-12-22)
+
+One site can now have two addresses, a main and a backup (onion + clearnet).
+
+- The backup is checked only when the main address fails, and the main one is
+  tried first every time. Both share one row, history and Discord channel.
+- One message after the main address has failed 3 checks in a row (your
+  site-down setting) and the backup works, one when the main is back. The
+  site-down alert is sent only when both fail.
+- Victims are matched by name across the two, whatever the layout. Only ones
+  the other address hasn't shown are alerted.
+- If a backup loads but lists none of the known victims (a parked page, a login
+  wall), it counts as down.
+- The 🔗 button on a site now edits its main and backup address and its
+  ransomware.live group. Pick addresses from ransomware.live's list or type
+  them. SWAP trades the two. The ⇄ button is gone.
+- Choosing a site already in your list as the backup makes the two one site,
+  with both histories.
+- Fix (2.9.0): after an address change the new page was compared line by line
+  with the old address's page, so a different layout alerted every victim.
+- Fix: a site just added whose first load was incomplete alerted the rest on
+  the second check. That second load now replaces the baseline quietly (5 or
+  more new lines, and a third or more on top of what loaded first).
+- Fix: removing a site also deletes its saved pages and debug records.
+- New webmon/backup.py and tests/feature_test_backup.py.
+
+## v2.9.0 (2026-12-22)
+
+- New: change a site's address (⇄ button on each site). The nickname, settings,
+  pause and priority, history, snapshots, screenshots, Discord thread, live
+  board and tracked deadlines all move to the new address, so there is no fresh
+  baseline and no flood of "new" victims. Before this the only way was to remove
+  the site and add it again, which lost them.
+- It waits its turn: if a check is running, the dashboard asks you to try again
+  when it finishes.
+- Buttons on alerts already in Discord keep working after a move.
+- A site read from a separate API address (INC) keeps using it, and says so.
+- New webmon/moves.py and tests/feature_test_moves.py.
+
+## v2.8.1 (2026-12-22)
+
+- Group channel icons stay 🟢 while at least one address is up (was 🟡 when
+  some were down). 🔴 still means every address is down.
+
+## v2.8.0 (2026-12-22)
+
+2027 Dataleaks posts many victims in one go, so it gets its own handling.
+
+- New: #2027-board, a live message edited after every check of either 2027
+  address: totals, keyword matches, Australian victims, who is publishing next
+  (live countdowns), latest, removed, and whether each address is up. Buttons
+  list New, Publishing soon, Australia and All victims (only you see them) and
+  run a check. The onion and clearnet copies share it and each victim counts
+  once. The bot makes the channel on the first check. Off: "discord_boards".
+- New: 5 or more victims in one check of 2027 arrive as one message:
+  "🆕 2027 · 14 new · 3 AU · first publishes in 22h". The full list goes in a
+  silent thread under it: keyword matches first, then AU, then soonest.
+  Telegram uses the same headline. "discord_batch_min" sets the number (0 =
+  off), "discord_board_country" the country.
+- 2027's "42h left" timers are now read. They still never cause an alert, but
+  show on the board and in alerts, and the ⏰ button no longer asks for a date.
+- Fix (every site): keywords were matched against the first 40 new entries
+  only, so a watched name further down a big drop was missed. All are checked.
+- Fix: a card whose heading is a website ("wattle.com.au") could be named by
+  its write-up.
+- New webmon/board.py and tests/feature_test_board.py. Any card-layout site can
+  have a board: set "board": "Name" in its entry under "sites".
+
+## v2.7.8 (2026-12-22)
+
+- 2027 Dataleaks onion address: card mode is now on, as it already was for
+  the clearnet address. Alerts named new victims by their write-up ("14,861
+  files expose students…"); they now use the card heading ("uq.edu.au",
+  "Tonkin", "Windcave"). Checked against the three onion changes of 22 Dec.
+  Turning it on re-baselines that site once, quietly.
+
+## v2.7.7 (2026-12-22)
+
+- Debug bundle from the dashboard: a "› Debug bundle" card under Check
+  Frequency. Pick a site (or all) and how many recent changes, and the zip
+  downloads in the browser. No SSH needed. GET /api/debug/bundle?url=&last=.
+  The zip holds page snapshots and change records, no passwords or tokens.
+- Telegram: "Other changes" no longer repeats victims already listed above it
+  when their write-up was long (clipped in one place, not the other).
+
+## v2.7.6 (2026-12-20)
+
+- Telegram alerts tidied. The first line (the notification) is the site, the
+  type of alert and the names: "🆕 The Cabal · New · USPS". Under it, each
+  victim in bold with one short detail line, and the address last. No
+  "Change detected", no timestamp. The text comes first and the screenshot
+  follows silently, so one change is one ping (`telegram_screenshots`).
+  Messages are built under Telegram's length limit line by line, so long
+  alerts no longer get HTML cut in half.
+- Two addresses for one group (onion + clearnet, or mirrors added from
+  ransomware.live): the group's Discord channel shows 🔴 only when every
+  address is down, 🟡 when some are, else 🟢. Each address still has its own
+  row and up/down strip.
+- The same victim showing up on a second address of the group within 72 hours
+  is not alerted again (`mirror_dedupe`); the log says when one is held back.
+- New tests/feature_test_mirrors.py (7 checks).
+
+## v2.7.5 (2026-12-19)
+
+Cleaner phone notifications and right company names, checked against the
+last 20 real alerts from every site (debug bundle of 19 Dec).
+
+- The notification line is now the alert type, then up to three company
+  names: "🗑️ Removed · Farrer & Co", "🆕 2 new, 2 removed · Hallcon, Paycheck
+  Advance, The Schiettinger +1 more". No sizes or flags (they stay in the
+  cards). The site name is left out in forum threads and group channels,
+  where the channel already says it.
+- Pictures go in a second, silent message under the alert, so the phone shows
+  text only. Setting `discord_images_below` (default on).
+- The Cabal: the page's running total ("6 entries held · 1147.7 GB under
+  seal") was alerted as a new victim, and "Nº 0008" was used as the name.
+  Totals are ignored and entry numbers skipped: "🆕 New · USPS".
+- 2027 Dataleaks: names came from the write-up ("Tailored Management's exposed
+  archive contains…"); now the company named in it ("Tailored Management"),
+  matched against the domain. Its "recently unlocked A / B / C" banner is
+  ignored.
+- INC: a long statement used as the name now falls back to the domain;
+  "www." is dropped.
+- Countdown blocks ("unlocks in 23:57:54") no longer send a daily "Updated";
+  "Stolen: 840Gb …" is a label, not a name.
+- Genesis: a company description split off its card ("Provider of insurance
+  and financial services") is no longer a victim of its own.
+- Old snapshots that still hold totals or countdowns are filtered when
+  compared, so no quiet re-baseline is needed.
+- New tests/feature_test_names.py (19 checks).
+
+## v2.7.4 (2026-12-15)
+
+- Fix: 2.7.3 sent "updated" alerts for older 2027 Dataleaks cards every time
+  their clock crossed an hour. Their timer reads like "Published 26h ago"
+  rather than "69h left", and 2.7.3 only removed the second form. Card lines
+  now lose any ticking counter (hours, days, clocks, view counts) and keep
+  the status word, so a countdown turning into "Published" still alerts as
+  data published. Money and sizes ("$633M", "15k files") are left alone.
+  The first check after updating re-baselines 2027 quietly once.
+- New: change capture for debugging. Every alert, quiet re-baseline and
+  skipped partial load keeps the page before and after, what the extractor
+  made of each, the diff and how the alert described it, in
+  ~/webmon_debug/<site>/ (last 20 per site). Every check adds a line to
+  ~/webmon_debug/events.jsonl. `python3 debug_bundle.py 2027` zips the newest
+  records for one site to send on. Off with "debug_capture": false.
+
+## v2.7.3 (2026-12-15)
+
+- Fix: 2027 Dataleaks alerts had no company name. The name on each card is
+  an inline tag the generic extractor never reads, so only the write-up got
+  through. New per-site option `auto_cards` finds the repeated victim cards
+  on the page by itself and makes one entry per card ("TWPD LAW | Hundreds
+  of clinical files…"). The "69h left" timer and "SHOW MORE" are left out,
+  so the hourly tick never counts as a change. On for 2027 Dataleaks; the
+  first check after updating re-baselines quietly.
+
 ## v2.7.2 (2026-12-13)
 
 - New-URL alerts post to the group's own channel (e.g. #genesis) when

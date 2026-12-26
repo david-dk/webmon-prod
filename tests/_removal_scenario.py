@@ -54,5 +54,5 @@ print("diff:", state[SITE].get("last_diff")); print("items:", [(i["type"], i["na
 for l in logs:
     if any(w in l for w in ("Discord","Telegram","CHANGE","removed","ERROR","WARN")): print("LOG", l[:200])
 for m,u,p in CALLS:
-    if "telegram" in u: print("TG", (p or {}).get("text","")[:300].replace("\n"," | "))
+    if "telegram" in u and "🔗" in (p or {}).get("text",""): print("TG", (p or {}).get("text","")[:400].replace("\n"," | "))
     elif "discord" in u: print("DC", (p or {}).get("content"), "|", [e.get("title") for e in (p or {}).get("embeds",[])])

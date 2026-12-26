@@ -109,8 +109,7 @@ def _dl_load():
 
 
 def _dl_save(data):
-    with open(DEADLINES_FILE, "w") as f:
-        json.dump(data, f, indent=2)
+    write_json(DEADLINES_FILE, data)
 
 
 _LEFT_LABEL_RE = re.compile(
@@ -172,17 +171,28 @@ def find_deadline(key):
     return None
 
 
-def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
-    """Track one entry. Returns (deadline, None) or (None, 'need_date')."""
+def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None, auto=None, **extra):
+    """Track one entry. Returns (deadline, None) or (None, 'need_date' or
+    'published'). auto: the time was read from the site, not typed (2.15).
+    extra: link (the post's own page), via="link" (its timer is there), name."""
     cfg = load_config()
     key = entry_key(url, block)
     existing = find_deadline(key)
     if existing and not due:
         return existing, None
+    known, published, link = post_due(url, block)       # 2.15: what the last check read off the page
     if not due:
-        due = parse_deadline(block, _epoch(seen_iso) if seen_iso else None)
+        if published:
+            return None, "published"
+        due = known or parse_deadline(block, _epoch(seen_iso) if seen_iso else None)
+        if not due or due <= _now_epoch():              # the first date in a write-up is often an old one
+            due = board_due(cfg, url, block)
+        auto = True
     if not due:
         return None, "need_date"
+    extra = {**{k: existing[k] for k in ("link", "via", "name", "matched", "auto") if existing and k in existing},
+             **({"link": link} if link else {}), **({"auto": auto} if auto is not None else {}),
+             **{k: v for k, v in extra.items() if v}}
     left = due - _now_epoch()
     d = {
         "id": key + "-" + str(due), "key": key, "url": url,
@@ -191,7 +201,7 @@ def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
         "added_at": datetime.now().isoformat(timespec="seconds"),
         # A stage you're already inside when you start tracking isn't re-announced.
         "sent": [name for name, thr in DEADLINE_STAGES[:2] if left <= thr],
-        "done": False,
+        "done": False, **extra,
     }
     with _dl_lock:
         data = _dl_load()
@@ -200,6 +210,7 @@ def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
         _dl_save(data)
     register_entries(url, [block], seen_iso)
     _in_background(update_deadline_board)
+    _in_background(update_client_board)
     add_log("INFO", f"⏰ Tracking deadline for {_trim(block, 60)} on {d['site']} "
                     f"(due {datetime.fromtimestamp(d['due'], timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}, by {added_by})")
     return d, None
@@ -208,14 +219,27 @@ def add_deadline(url, block, due=None, added_by="dashboard", seen_iso=None):
 def remove_deadline(dl_id_or_key, by="dashboard"):
     with _dl_lock:
         data = _dl_load()
-        gone = [d for d in data["deadlines"] if d.get("id") == dl_id_or_key or d.get("key") == dl_id_or_key]
+        gone = [d for d in data["deadlines"] if dl_id_or_key in (d.get("id"), d.get("key"), *(d.get("old_keys") or []))]
         data["deadlines"] = [d for d in data["deadlines"] if d not in gone]
         _dl_save(data)
     for d in gone:
         add_log("INFO", f"⏰ Stopped tracking {_trim(d.get('victim'), 60)} ({by})")
     if gone:
         _in_background(update_deadline_board)
+        _in_background(update_client_board)
     return bool(gone)
+
+
+def update_deadline(dl_id, change):
+    """2.15: change fields of one tracked entry. Returns it, or None if it's gone."""
+    with _dl_lock:
+        data = _dl_load()
+        d = next((x for x in data["deadlines"] if x.get("id") == dl_id), None)
+        if d is None:
+            return None
+        d.update(change)
+        _dl_save(data)
+        return dict(d)
 
 
 def _fmt_left(secs):
@@ -223,7 +247,7 @@ def _fmt_left(secs):
 
 
 def send_deadline_reminder(cfg, d, stage):
-    due, left = d["due"], d["due"] - _now_epoch()
+    due = d["due"]
     victim = clean_label(d.get("victim") or "")
     site = d.get("site") or nickname_for(cfg, d.get("url", ""))
     if stage == "passed":
@@ -235,9 +259,32 @@ def send_deadline_reminder(cfg, d, stage):
         title = f"⏰ {'24 hours' if stage == '24h' else '1 hour'} left: {victim}"
         desc = f"Publication on **{_md(site)}** <t:{due}:R>, at <t:{due}:F>."
         color = DC_AMBER if stage == "24h" else DC_RED
+    return _send_deadline(cfg, d, title, desc, color, stage, stage != "24h", stage != "passed")
+
+
+def send_watch_alert(cfg, d, kind, was):
+    """2.15: a watched post was extended, cut short, published or taken down."""
+    victim, site, due = clean_label(d.get("name") or d.get("victim") or ""), d.get("site") or "", d["due"]
+    if kind == "published":
+        title, color = f"🔴 Data published: {victim}", DC_RED
+        desc = f"**{_md(site)}** now shows this post as published."
+    elif kind == "removed":
+        title, color = f"🗑️ Post removed: {victim}", DC_GREY
+        desc = f"It wasn't on **{_md(site)}** in the last two checks."
+    else:
+        title, color = f"⏰ Deadline {kind}: {victim}", DC_AMBER
+        desc = f"<t:{was}:f> → **<t:{due}:f>** (<t:{due}:R>) on **{_md(site)}**."
+    add_log("ALERT", title)
+    return _send_deadline(cfg, d, title, desc, color, kind, kind != "extended", kind in ("extended", "cut short"))
+
+
+def _send_deadline(cfg, d, title, desc, color, stage, loud, tracking):
+    """One message about a tracked entry, to #deadlines and Telegram."""
+    due, victim = d["due"], clean_label(d.get("victim") or "")
+    site = d.get("site") or nickname_for(cfg, d.get("url", ""))
     sent_any = False
     if _dc_enabled(cfg):
-        mention, allowed = _dc_mention(cfg) if stage != "24h" else ("", {"parse": []})
+        mention, allowed = _dc_mention(cfg) if loud else ("", {"parse": []})
         embed = {"title": _trim(title, 256), "description": desc, "color": color,
                  "fields": [{"name": "Entry", "value": _trim(_md(clean_label(d.get("block") or victim)), 1000)},
                             {"name": "URL", "value": _trim(d.get("url", ""), 1000)}],
@@ -247,7 +294,7 @@ def send_deadline_reminder(cfg, d, stage):
         comps = _components([
             _btn("🔍", "Check site now", f"c:{url_to_filename(d.get('url', ''))[:12]}"),
             _btn("🗑️", "Stop tracking", f"u:{d['key']}"),
-        ]) if stage != "passed" else _components([
+        ]) if tracking else _components([
             _btn("🔍", "Check site now", f"c:{url_to_filename(d.get('url', ''))[:12]}")])
         ch = _deadline_channel(cfg)
         if ch:
@@ -300,10 +347,13 @@ def _deadline_loop():
     last_sync = 0
     while True:
         _safe(check_deadlines)
+        _safe(board_reminders)                     # 2.12: 1 hour before an AU / NZ / keyword victim is due
         _safe(rl_watch_keywords)
         _safe(rl_country_feed)
         _safe(rl_url_watch)                       # 2.7: new leak-site URLs for linked groups
         _safe(maybe_send_brief)                    # 2.6: once a day at the brief hour
+        _in_background(fast_checks)                # 2.15: watched posts that are nearly due
+        _safe(rl_refresh)                          # 2.15: clients set to include ransomware.live
         if time.time() - last_sync > 600:          # 1.8: keep group channels in step
             last_sync = time.time()
             cfg = load_config()
@@ -312,6 +362,7 @@ def _deadline_loop():
             _safe(sync_thread_titles, cfg)
             _safe(ensure_country_channels, cfg)
             _safe(ensure_feature_channels, cfg)    # 2.6: #morning-brief, #head-start
+            _safe(update_client_board, cfg)        # 2.15: #client-watch
             if list_deadlines(include_done=False):
                 _safe(update_deadline_board, cfg)
         time.sleep(30)
@@ -404,7 +455,7 @@ def update_deadline_board(cfg=None):
 # modules can use each other without circular-import errors.
 from webmon.core import (
     _in_background, _safe, add_log, DC_AMBER, DC_GREY, DC_RED, load_config,
-    nickname_for, read_version, url_to_filename,
+    nickname_for, read_version, url_to_filename, write_json,
 )  # noqa: E402
 from webmon.engine import (
     _COUNTDOWN_RE,
@@ -425,3 +476,5 @@ from webmon.discord_channels import (
     ensure_country_channels, iconed, sync_group_channels, sync_thread_titles,
 )  # noqa: E402
 from webmon.brief import ensure_feature_channels, maybe_send_brief  # noqa: E402
+from webmon.board import board_due, board_reminders  # noqa: E402
+from webmon.clients import fast_checks, post_due, rl_refresh, update_client_board  # noqa: E402

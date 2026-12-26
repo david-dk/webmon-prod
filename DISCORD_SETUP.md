@@ -144,6 +144,18 @@ The bot makes a **Leak sites** category with one channel per group. Alerts
 still go to your main or forum channel as well, so you can compare the two.
 Adding, renaming or removing a site creates, renames or archives its channel.
 
+## #client-watch (2.15)
+
+The bot makes **#client-watch** in the webmon category: Client Watch from the main
+page as one live message, with each client, group and status. It is edited when a
+status changes, so it doesn't notify you. Alerts still go to #keyword-hits and
+#deadlines. Add clients on the main page or with `/keyword add`. Turn it off in
+**Settings › Discord Alerts**.
+
+⏰ on an alert reads the timer from the site. If it has to open the site first,
+the answer takes up to a couple of minutes. It asks for a time only if it can't
+find one.
+
 ## Status icons and #deadlines (1.9)
 
 Give the bot two more permissions: **Server Settings › Roles › DKrypt webmon
@@ -241,6 +253,31 @@ To change it, edit `~/webmon_gui_dev_config.json`:
 On the phone, per channel (long-press the channel › Notifications): `#keyword-hits`
 on **All messages**, leak alerts on **All messages** or **Only @mentions**, and
 the rest can stay as they are, since they no longer push.
+
+## Notification line and pictures (2.7.5)
+
+The line your phone shows is the type of alert, then up to three company
+names, e.g. `🗑️ Removed · Farrer & Co` or `🆕 2 new, 1 removed · A, B, C`. The
+screenshot and victim crops follow in a second, silent message right under the
+alert, so the notification has no picture. To put pictures back inside the
+alert, set `"discord_images_below": false` in the config file.
+
+## Live board and batch alerts for 2027 (2.8)
+
+With the bot on, webmon makes **#2027-board** on the next check of either 2027
+address and edits its one message after every check. Buttons under it list
+New, Publishing soon, AU + NZ and All victims (only you see the list), and
+**Check now** runs a check. Mute the channel if you like: it never pings.
+
+When 5 or more victims land in one check you get one message, with the full
+list in a silent thread under it.
+
+For AU, NZ and keyword matches you also get an alert when a timer is extended or
+cut short, and a reminder 1 hour before it runs out.
+
+Settings, in the config file: `discord_board_deadline_alerts` and
+`discord_board_reminders` (on/off), `discord_boards` (on/off), `discord_batch_min`
+(5; 0 = off), `discord_board_countries` (AU, NZ).
 
 ## What each alert looks like
 

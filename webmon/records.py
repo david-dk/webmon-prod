@@ -34,10 +34,58 @@ _PUBLISHED_RE = re.compile(
 _PENDING_RE = re.compile(
     r"\b(?:will\s+be\s+(?:published|leaked|released)|pending|time\s+(?:remaining|left)|countdown|"
     r"until\s+publication|publication\s+deadline|deadline|publish(?:es|ing)?\s+in|leaks?\s+in)\b", re.I)
+# 2.7.5: a company description, not a company ("A trade association.",
+# "Provider of insurance services", "Specializes in ...").
+_DESCRIPTOR_RE = re.compile(
+    r"^(?:(?:a|an)\s+(?-i:[a-z])|provider\s+of\b|speciali[sz](?:es|ing)\s+in\b|"
+    r"leading\s+(?-i:[a-z])|manufacturer\s+of\b|supplier\s+of\b)", re.I)
+_SUFFIX_WORDS = {"co", "co.", "ltd", "ltd.", "limited", "inc", "inc.", "llp", "llc", "group", "pty", "plc",
+                 "gmbh", "ag", "sa", "corp", "corp.", "partners", "associates"}
+
+
+def _sentence_like(s):
+    """A write-up line, not a name: long, many words, or a full sentence."""
+    return len(s) > 60 or len(s.split()) >= 8 or s.rstrip().endswith(".")
+
+
+def _name_from_domain(text, domain):
+    """2.7.5: "Tailored Management's exposed archive ..." + tailoredmanagement.com
+    -> "Tailored Management". The words of the sentence that spell the domain's
+    name, or None."""
+    stem = _alnum(re.sub(r"^www\.", "", domain).split(".")[0])
+    words = re.findall(r"[^\s,;:()]+", text)
+    if len(stem) >= 3:
+        for i in range(len(words)):
+            for j in range(i + 1, min(i + 7, len(words) + 1)):
+                chunk = words[i:j]
+                last = re.sub(r"[’'](?:s$|$)", "", chunk[-1])     # 2.10.2: also "MatchWorks’"
+                cand = " ".join(chunk[:-1] + [last]).strip(" .")
+                a = _alnum(cand)
+                if a == stem:
+                    k = j                     # "Farrer" + "& Co" -> "Farrer & Co"
+                    while k < len(words) and k < j + 3 and (words[k] in ("&", "and") or
+                                                            re.sub(r"[’']s$", "", words[k]).lower() in _SUFFIX_WORDS):
+                        k += 1
+                    if k == j and last == chunk[-1]:
+                        # 2.10.2: "Hearing" + "Australia’s" -> "Hearing Australia"
+                        for m in range(j, min(j + 2, len(words))):
+                            if not re.match(r"[A-Z]", words[m]):
+                                break
+                            if re.search(r"[’'](?:s$|$)", words[m]):
+                                return " ".join(words[i:m] + [re.sub(r"[’'](?:s$|$)", "", words[m])])
+                    if k > j and words[k - 1] not in ("&", "and"):
+                        cand = " ".join(words[i:k - 1] + [re.sub(r"[’']s$", "", words[k - 1])]).strip(" .")
+                    return cand
+                if len(a) > len(stem):
+                    break
+    return None
+
+
+_ENTRY_NO_RE = re.compile(r"^(?:n[º°o]\.?|no\.|№|#|entry|folio)\s*\d+$", re.I)
 _LABELISH_RE = re.compile(
     r"^(?:views?|visits?|size|data|status|country|industry|sector|revenue|employees|website|site|date|added|"
     r"published|updated|deadline|time\s+(?:remaining|left)|files?|description|more|read\s+more|details?|proof|"
-    r"publication\s+deadline)\b\s*:?", re.I)
+    r"publication\s+deadline|stolen|leaked|exfiltrated|data\s+analysis|unlocks?)\b\s*:?", re.I)
 CC_NAMES = {
     "australia": "AU", "new zealand": "NZ", "united states": "US", "usa": "US", "canada": "CA",
     "united kingdom": "GB", "england": "GB", "germany": "DE", "france": "FR", "italy": "IT", "spain": "ES",
@@ -87,23 +135,30 @@ def _sig(t):
     return (t.name, " ".join(sorted(t.get("class") or [])))
 
 
-def extract_records(raw, cfg):
+def extract_records(raw, cfg, prep=None):
     """Group a page's blocks into victim records: [{"lines": [...], "blocks": [...]}].
 
     Sites with explicit blocks (profiles, block_selectors, API mode) already
     give one block per victim, so each block is a record split into its parts.
     Generic pages: each line's record is the highest REPEATED element above it
     (a card, row, list item) that holds 2-25 lines - that's how leak sites
-    lay out one victim per card."""
+    lay out one victim per card.
+
+    prep (2.15): called with the parsed page before timers are taken out of it;
+    each generic record then also carries its elements ("els")."""
     if not raw:
         return []
     cfg2 = cfg if cfg.get("api_url") else with_profile(cfg, raw)
-    if cfg2.get("api_url") or cfg2.get("block_selectors"):
+    if cfg2.get("api_url") or cfg2.get("block_selectors") or cfg2.get("auto_cards"):
+        # auto_cards: one block per card already ("NAME | description"), but a
+        # page with no card layout falls back to plain leaf blocks: same split works.
         return [{"lines": [p.strip() for p in b.split(" | ") if p.strip()] or [b], "blocks": [b], "sig": "block"}
                 for b in content_blocks(raw, cfg2)]
     soup = BeautifulSoup(raw, "html.parser")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
+    if prep:
+        prep(soup)
     for sel in cfg2.get("ignore_selectors", []):
         for t in soup.select(sel):
             t.decompose()
@@ -177,6 +232,8 @@ def extract_records(raw, cfg):
             if len(sub) >= 2:
                 lines = sub
         out.append({"lines": lines, "blocks": texts, "sig": sigs[k]})
+        if prep:
+            out[-1]["els"] = [el for _, el in groups[k]]
     return out
 
 
@@ -218,19 +275,30 @@ def record_facts(lines, site_url="", seen_epoch=None):
             continue
         if parse_deadline(c) and len(re.sub(r"[\d\-/.: ]|utc|gmt", "", c.lower())) < 4:
             continue        # a bare date
+        if _ENTRY_NO_RE.match(c):
+            continue        # 2.7.5: "Nº 0008", "#12", "No. 3": the site's own entry number
         name = c
         break
     if not name:
         name = domain or clean_label(lines[0] if lines else "")
+    elif domain and len(name.split()) >= 4:
+        # 2.7.5: a write-up picked as the name: the company named in it, else the domain
+        found = _name_from_domain(name, domain)
+        if found:
+            name = found
+        elif _sentence_like(name) or (len(name.split()) >= 6
+                                      and _alnum(clean_label(lines[0])) in (_alnum(domain), "www" + _alnum(domain))):
+            name = domain       # 2.8: also when the heading IS the domain and a write-up follows
     # "Theta Pty Ltd - theta.com.au - 1TB": the name is the first part that isn't
     # a website or a size (only splits on spaced separators, so "Coca-Cola" stays).
-    parts = [p.strip() for p in re.split(r"\s+[-–|·,]\s+|\s*[·|]\s*", name) if p and p.strip()]
+    parts = [p.strip() for p in re.split(r"\s+[-–—|·,]\s+|\s*[·|]\s*", name) if p and p.strip()]
     if len(parts) > 1:
         keep = [p for p in parts
                 if not (domain and domain in p.lower()) and not _DOMAIN_RE.fullmatch(p)
                 and not _SIZE_RE.fullmatch(p) and len(_alnum(p)) >= 2]
         if keep:
             name = keep[0]
+    name = re.sub(r"^www\.(?=[\w-]+\.)", "", name, flags=re.I)   # 2.7.5: "www.issep.be" -> "issep.be"
     name = _trim(re.sub(r"\s*[|·]\s*$", "", name), 120)
 
     used = {name}
@@ -293,7 +361,9 @@ def describe_change(old_raw, new_raw, cfg, diff, site_url, seen_iso=None):
             continue
         o_r, of = old
         minus = [b for b in o_r["blocks"] if clip(b) in removed]
-        if f["published"] and not of["published"]:
+        # 2.10.2: a card's own PUBLISHED label decides; the write-up may already say "published"
+        label = lambda rec: any(_CARD_PUBLISHED_RE.match(x) for x in rec["lines"][1:])
+        if (f["published"] and not of["published"]) or (label(r) and not label(o_r)):
             items.append({"type": "published", **f})
         elif f["deadline"] and of["deadline"] and abs(f["deadline"] - of["deadline"]) > 3600:
             items.append({"type": "deadline_moved", **f, "old_deadline": of["deadline"]})
@@ -315,7 +385,9 @@ def describe_change(old_raw, new_raw, cfg, diff, site_url, seen_iso=None):
             items.append({"type": "removed", **f})
 
     items.sort(key=lambda it: ITEM_ORDER.index(it["type"]))
-    return items[:40]
+    # 2.7.5: a company description split off from its card is not a victim
+    items = [it for it in items if it.get("domain") or it.get("size") or not _DESCRIPTOR_RE.match(it.get("name") or "")]
+    return items          # 2.8: all of them; each channel caps what it shows
 
 
 _FOOTERISH_RE = re.compile(
@@ -358,20 +430,30 @@ def paged_out_blocks(old_raw, new_raw, cfg, diff, site_url=""):
 
 
 def change_headline(site, items):
-    """The first line of the message: what your phone's notification shows."""
+    """The first line of the message: what your phone's notification shows.
+
+    2.7.5: the type of alert first, then up to three company names, nothing
+    else ("🗑️ Removed · Acme Logistics", "🆕 2 new, 1 removed · A, B, C").
+    Sizes, flags and pictures stay in the cards. site=None leaves the site out
+    (the channel or thread name already says it)."""
     counts = {}
     for it in items:
         counts[it["type"]] = counts.get(it["type"], 0) + 1
-    words = {"new": "new", "published": "data published", "deadline_moved": "deadline moved",
+    words = {"new": "new", "published": "published", "deadline_moved": "deadline moved",
              "updated": "updated", "removed": "removed"}
-    parts = [f"{counts[t]} {words[t]}" for t in ITEM_ORDER if t in counts]
-    who = []
-    for it in items[:3]:
-        bits = [b for b in (flag(it.get("country")), it.get("size")) if b]
-        who.append(f"{_md(_trim(it['name'], 50))}" + (f" ({', '.join(bits)})" if bits else ""))
-    more = f" +{len(items) - 3}" if len(items) > 3 else ""
+    kinds = [t for t in ITEM_ORDER if t in counts]
+    if not kinds:
+        return f"🔔 **{_md(site)}** · Changed" if site else "🔔 Changed"
+    if len(kinds) == 1:
+        what = words[kinds[0]].capitalize()
+    else:
+        what = ", ".join(f"{counts[t]} {words[t]}" for t in kinds)
+        what = what[0].upper() + what[1:]
+    names = [_md(_trim(it["name"], 50)) for it in items[:3]]
+    more = f" +{len(items) - 3} more" if len(items) > 3 else ""
     emoji = ITEM_STYLE[items[0]["type"]][0] if items else "🔔"
-    return _trim(f"{emoji} **{_md(site)}**: {' · '.join(parts)} · {', '.join(who)}{more}", 400)
+    lead = f"{emoji} **{_md(site)}** · " if site else f"{emoji} "
+    return _trim(f"{lead}{what} · {', '.join(names)}{more}", 400)
 
 
 # ── Screenshot crops ──
@@ -472,7 +554,7 @@ def build_item_embeds(cfg, url, items, when_iso=None, history=None, enrich=None,
     for i, it in enumerate(items[:DC_MAX_CARDS]):
         emoji, label, color = ITEM_STYLE[it["type"]]
         text_l = " ".join(it.get("lines") or []).lower()
-        hit = any(k in text_l for k in kws)
+        hit = kw_hit(text_l, kws)
         rl = enrich.get(i) or []
         sector = next((str(_v(v, "activity")) for v in rl if _v(v, "activity")), "")
         cc = it.get("country") or next((str(_v(v, "country")).upper() for v in rl if _v(v, "country")), "")
@@ -553,7 +635,7 @@ from webmon.core import (
     DC_RED, nickname_for, SNAPSHOT_DIR, url_to_filename,
 )  # noqa: E402
 from webmon.engine import (
-    _clip, _COUNTDOWN_RE, _is_noise_block, _WS_RE, BLOCK_TAGS, content_blocks,
+    _CARD_PUBLISHED_RE, _clip, _COUNTDOWN_RE, _is_noise_block, _WS_RE, BLOCK_TAGS, content_blocks,
     screenshot_path, segment_blocks, strip_volatile, with_profile,
 )  # noqa: E402
 from webmon.discord_out import (
@@ -563,6 +645,7 @@ from webmon.discord_out import (
 from webmon.deadlines import (
     _DT_DMY_RE, _DT_ISO_RE, _DT_MON_RE, clean_label, parse_deadline,
 )  # noqa: E402
+from webmon.telegram import kw_hit  # noqa: E402
 from webmon.rlive import (
     _DOMAIN_RE, _NOT_DOMAINS, _v, rl_victim_line,
 )  # noqa: E402

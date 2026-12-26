@@ -129,13 +129,16 @@ def _repair_webhook(cfg, ent):
 
 
 def _group_icon(cfg, urls, state):
-    """🔴 if an active site in the group is down, 🟢 if any is active, ⏸ if all paused."""
+    """⏸ if every site in the group is paused. 2.7.6: 🔴 only when every active
+    address is down. 2.8.1: 🟢 as long as one address is up."""
     paused = set(cfg.get("paused_urls", []))
     active = [u for u in urls if u not in paused]
     if not active:
         return "⏸"
-    if cfg.get("discord_channel_down_icon", True) and any((state.get(u) or {}).get("down_alerted") for u in active):
-        return "🔴"
+    if cfg.get("discord_channel_down_icon", True):
+        down = [u for u in active if (state.get(u) or {}).get("down_alerted")]
+        if down and len(down) == len(active):
+            return "🔴"
     return "🟢"
 
 
@@ -368,7 +371,7 @@ SETUP_CATEGORY = "webmon"
 CHANNEL_ICONS = {
     "leak-alerts": "🔔", "keyword-hits": "🚨", "system": "⚙️", "status-board": "📊",
     "daily-digest": "🗞️", "deadlines": "⏰", "all-claims": "🌐", "rl-watch": "👀",
-    "morning-brief": "☀️", "head-start": "🏁",
+    "morning-brief": "☀️", "head-start": "🏁", "client-watch": "👥",
 }
 
 

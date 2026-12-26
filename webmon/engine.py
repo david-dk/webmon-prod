@@ -11,7 +11,7 @@ import re
 import shutil
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import unquote, urlparse
 
 import requests
@@ -215,11 +215,12 @@ def render_page(url, cfg, screenshot_path=None):
             browser.close()
 
 
-def save_snapshot(url, html, cfg, do_screenshot=True):
+def save_snapshot(url, html, cfg, do_screenshot=True, shot=None):
     """Save HTML, extracted text, and (optionally) a screenshot for a URL.
 
     do_screenshot=False when the caller already rendered the page in the
     browser this cycle, so we don't launch a second browser pass.
+    shot: where the screenshot goes (a backup address uses the site's own).
     """
     fname = url_to_filename(url)
     # Save HTML
@@ -236,7 +237,7 @@ def save_snapshot(url, html, cfg, do_screenshot=True):
     # to shoot, so never launch a browser for them.
     if do_screenshot and not cfg.get("api_url"):
         try:
-            render_page(url, cfg, screenshot_path=os.path.join(SNAPSHOT_DIR, fname + ".png"))
+            render_page(url, cfg, screenshot_path=shot or os.path.join(SNAPSHOT_DIR, fname + ".png"))
             add_log("INFO", f"Screenshot saved for {nickname_label(url)}")
         except Exception as e:
             add_log("WARN", f"Screenshot failed (HTML still saved): {e}")
@@ -351,9 +352,27 @@ ALWAYS_IGNORE_SELECTORS = [
 ]
 
 
-def strip_volatile(soup):
-    """Remove known volatile, no-signal elements before hashing/diffing."""
+TIMER_SELECTORS = (".timer_publicated", ".countdown-timer")
+_TIMER_SEL_RE = re.compile(r"countdown|timer", re.I)
+
+
+def ignore_selectors(cfg):
+    """The site's ignore list. 2.10.3: on card sites, timer entries are skipped.
+    The list is global, so ".countdown-timer" added for one noisy site (Qilin)
+    also hid 2027's deadlines and PUBLISHED label. Ticks never alert there anyway."""
+    sels = cfg.get("ignore_selectors") or []
+    return [s for s in sels if not _TIMER_SEL_RE.search(s)] if cfg.get("auto_cards") else sels
+
+
+def strip_volatile(soup, keep_timers=False):
+    """Remove known volatile, no-signal elements before hashing/diffing.
+
+    keep_timers (2.10.2): card sites. 2027 puts both "42h left" and PUBLISHED in
+    a .countdown-timer, so removing it hid the deadline and the moment data went
+    up. Card reading drops ticking counters itself and keeps the word."""
     for sel in ALWAYS_IGNORE_SELECTORS:
+        if keep_timers and sel in TIMER_SELECTORS:
+            continue
         for tag in soup.select(sel):
             tag.decompose()
     # View counter: the number sits as loose text next to an eye icon, so it
@@ -557,7 +576,7 @@ def extract_content(html, cfg):
     # When a site defines block_selectors, the blocks ARE the content: hash
     # exactly what the diff compares. This keeps the hash stable against page
     # furniture (e.g. INC's per-row view counters) that plain get_text includes.
-    if cfg.get("block_selectors"):
+    if cfg.get("block_selectors") or cfg.get("auto_cards"):
         return "\n".join(segment_blocks(html, cfg))
     soup = BeautifulSoup(html, "html.parser")
     for sel in cfg.get("ignore_selectors", []):
@@ -604,9 +623,39 @@ _VIEWS_RE = re.compile(
 _WS_RE = re.compile(r"\s+")
 
 
+# 2.7.5: a page's running total ("6 entries held · 1147.7 GB under seal",
+# "42 victims listed") changes whenever an entry is added or removed, and was
+# reported as a new victim. A number, a word for entries, an optional verb,
+# then optionally a total size. Old snapshots still holding such a line are
+# filtered in compute_change too, so no re-baseline is needed.
+_PAGE_TOTAL_RE = re.compile(
+    r"^\d[\d.,]*\s+(?:entries|entry|victims?|compan(?:y|ies)|posts?|leaks?|items?|results?|records?|"
+    r"targets?|listings?|organi[sz]ations?|publications?)"
+    r"(?:\s+(?:held|listed|total|in\s+total|found|shown|published|archived|available))?"
+    r"(?:\s*[·|,•]\s*[\d.,]+\s*[KMGT]i?B\b[^·|]{0,40})?$", re.I)
+
+
+# 2.7.5: a block that is only a countdown ("unlocks in 23:57:54",
+# "publishes in 2d 4h") ticks on every check, and a "recently unlocked A / B /
+# C" banner scrolls through old entries. Neither is an entry.
+_COUNTDOWN_BLOCK_RE = re.compile(
+    r"^(?:(?:unlocks?|unlocking|publish(?:es|ed|ing)?|leaks?|releases?|opens?|expires?|available|"
+    r"time\s+(?:left|remaining)|deadline|countdown)\s*(?:in|:)?\s*)?"
+    r"(?:\d+\s*(?:d|h|m|s|days?|hours?|hrs?|mins?|minutes?|secs?|seconds?)\s*)*"
+    r"(?:\d{1,2}:\d{2}(?::\d{2})?)?\s*(?:left|remaining)?$", re.I)
+_TICKER_RE = re.compile(r"^recently\s+(?:unlocked|published|added|leaked|released)\b", re.I)
+
+
+def _page_furniture(text):
+    t = text.strip()
+    return bool(_PAGE_TOTAL_RE.match(t) or _TICKER_RE.match(t)
+                or (re.search(r"\d", t) and _COUNTDOWN_BLOCK_RE.match(t)))
+
+
 def _is_noise_block(text):
     return bool(
-        _NOISE_RE.match(text)
+        _page_furniture(text)
+        or _NOISE_RE.match(text)
         or _REL_TIME_RE.search(text)
         or _CLOCK_RE.match(text)
         or _TIME_ONLY_RE.match(text)
@@ -687,6 +736,9 @@ def format_signature(cfg):
              cfg.get("profile") or "",
              json.dumps(cfg.get("block_selectors") or []),
              json.dumps(cfg.get("block_fields") or [])]
+    if cfg.get("auto_cards"):
+        parts.append("auto_cards2")  # appended only when on: other sites keep their signature
+        # (2 = 2.7.4 counter stripping: changed block text, so re-baseline quietly once)
     return hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:12]
 
 
@@ -700,10 +752,10 @@ def segment_blocks(html, cfg):
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
-    for sel in cfg.get("ignore_selectors", []):
+    for sel in ignore_selectors(cfg):
         for t in soup.select(sel):
             t.decompose()
-    strip_volatile(soup)
+    strip_volatile(soup, keep_timers=bool(cfg.get("auto_cards")))
 
     roots = []
     for sel in cfg.get("watch_selectors", []):
@@ -750,6 +802,11 @@ def segment_blocks(html, cfg):
                 blocks.append(text)
         return blocks
 
+    if cfg.get("auto_cards"):
+        cards = _auto_card_blocks(roots, ignore_text)
+        if cards:
+            return cards
+
     blocks = []
     seen = set()
     for root in roots:
@@ -774,6 +831,189 @@ def segment_blocks(html, cfg):
                     and line.lower() not in ignore_text and line not in seen):
                 seen.add(line)
                 blocks.append(line)
+    return blocks
+
+
+# 2.7.3: auto cards. Some leak sites put the victim NAME in an inline tag
+# (<span>, <a>, <b>) inside a card <div> that also holds a description <div>.
+# The leaf heuristic skips the card (it has a block child) and never looks at
+# inline tags, so only the description reached the alerts, with no company
+# name (2027 Dataleaks, Dec 2026). With "auto_cards": True the extractor finds
+# the repeated card layout on the page by itself (no class names needed, so a
+# redesign that keeps cards keeps working) and makes ONE block per card:
+# "TWPD LAW | Hundreds of clinical files…". Page text outside the cards is
+# still kept as ordinary leaf blocks.
+_CARD_UI_RE = re.compile(r"^(show|read|see|view)\s+(more|less|all)$", re.I)
+# "69h left", "2d 4h left", "3 days left": ticks every hour, never part of the entry
+_CARD_LEFT_RE = re.compile(r"^(\d+\s*(d|h|m|s|days?|hours?|hrs?|mins?|minutes?)\s*)+(left|remaining)$", re.I)
+# 2.7.4: older cards tick in other wordings too ("Published 26h ago", "-5h",
+# "overdue 3d 2h", "1,204 views", "0d 04:12:33"), which re-fired every card
+# whose clock crossed an hour as "updated". Any line holding such a counter
+# loses the numbers; if words like "Published" or "Overdue" are left they stay
+# (so countdown -> published still alerts), otherwise the line is dropped.
+_CARD_TICK_RE = re.compile(
+    r"(?<![$€£¥\w.,])[-+]?\d+(?:[.,]\d+)?\s*(?:(?-i:[dhmsw])|days?|hours?|hrs?|mins?|minutes?|secs?|seconds?|weeks?)\b"
+    r"|\b\d{1,3}:\d{2}(?::\d{2})?\b"
+    r"|\b\d+(?:[.,]\d+)*\s*[km]?\s*(?:views?|visits?|downloads?|clicks?)\b"
+    r"|\b(?:views?|visits?|downloads?)\s*:?\s*\d+(?:[.,]\d+)*\s*[km]?\b", re.I)
+_CARD_TICK_FILLER_RE = re.compile(
+    r"\b(?:left|ago|remaining|time|timer|countdown|in|until|since|views?|visits?|downloads?|clicks?|and)\b"
+    r"|[\W_]+", re.I)
+_CARD_TICK_MAX = 40    # a counter line is short; long lines are write-ups, left alone
+
+
+def _card_untick(line):
+    """Line without its ticking counters: "" (drop), the status words, or the line unchanged."""
+    if len(line) > _CARD_TICK_MAX or not _CARD_TICK_RE.search(line):
+        return line
+    rest = _CARD_TICK_RE.sub(" ", line)
+    if _CARD_TICK_FILLER_RE.sub("", rest) == "":
+        return ""
+    return _WS_RE.sub(" ", re.sub(r"[\s:.,\-+]+$", "", re.sub(r"\bago\b", "", rest, flags=re.I))).strip()
+_CARD_MIN = 3          # a layout must repeat at least this often to count as cards
+_CARD_MAX_TEXT = 4000  # bigger than this is a section, not a card
+
+
+def _card_lines(el, ignore_text):
+    out = []
+    for raw in el.get_text("\n", strip=True).split("\n"):
+        line = _WS_RE.sub(" ", raw).strip()
+        line = re.sub(r"^[>»›▸▶►\-–*•]+\s*", "", line).strip()   # "> TWPD LAW" -> "TWPD LAW"
+        if not (_CARD_UI_RE.match(line) or _CARD_LEFT_RE.match(line)):
+            line = _card_untick(line)
+        if (len(line) < 2 or _is_noise_block(line) or _CARD_UI_RE.match(line)
+                or _CARD_LEFT_RE.match(line) or line.lower() in ignore_text):
+            continue
+        if out and line == out[-1]:
+            continue
+        out.append(line)
+    return out
+
+
+def _card_elements(roots, ignore_text):
+    """The page's repeated victim cards (elements), or [] when it has no card layout."""
+    def sig(t):
+        return (t.name, " ".join(sorted(t.get("class") or [])))
+
+    # Sibling groups: elements under the same parent with the same tag+class.
+    groups = {}
+    for root in roots:
+        for parent in [root] + root.find_all(True):
+            kids = [k for k in parent.find_all(True, recursive=False)
+                    if k.name not in ("script", "style", "noscript", "br", "hr", "img", "svg")]
+            by = {}
+            for k in kids:
+                by.setdefault(sig(k), []).append(k)
+            for s, els in by.items():
+                if len(els) >= 2:
+                    groups.setdefault(s, []).extend(els)
+
+    best, best_score = None, 0
+    for s, els in groups.items():
+        if len(els) < _CARD_MIN:
+            continue
+        lens = [len(e.get_text(" ", strip=True)) for e in els]
+        if max(lens) > _CARD_MAX_TEXT:
+            continue
+        multi = [e for e in els if len(_card_lines(e, ignore_text)) >= 2]
+        # Most cards win; a card must hold at least a name and one more line.
+        if len(multi) < _CARD_MIN or len(multi) < len(els) * 0.6:
+            continue
+        score = len(multi) * 1000 + sum(lens) // max(1, len(els))
+        if score > best_score:
+            best, best_score = els, score
+    if not best:
+        return []
+
+    # Drop cards nested inside other chosen cards (defensive).
+    chosen = set(map(id, best))
+    return [e for e in best if not any(id(p) in chosen for p in e.parents)]
+
+
+# 2.8: the timer on a card ("42h left", "2d 4h left", "unlocks in 23:57:54").
+# It is dropped from the block text (it ticks), but the board needs it. Wordings
+# that count UP ("Published 26h ago", "overdue 3h", "-5h") are not deadlines.
+_CARD_DUE_WORD_RE = re.compile(r"\b(?:left|remaining|in|until|countdown|timer|deadline)\b", re.I)
+_CARD_DUE_NOT_RE = re.compile(r"\b(?:ago|overdue|since|views?|visits?|downloads?|clicks?)\b|^\s*[-\u2212]\s*\d", re.I)
+_CARD_DUE_PART_RE = re.compile(r"(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s|weeks?|w)(?![a-z])", re.I)
+_CARD_DUE_CLOCK_RE = re.compile(r"\b(\d{1,3}):(\d{2})(?::(\d{2}))?\b")
+_CARD_PUBLISHED_RE = re.compile(r"^(?:data\s+)?(?:published|leaked|released)\b(?:\s+(?:in\s+full|data))?[\s:!.]*$", re.I)
+_UNIT_SECS = {"w": 604800, "d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def card_time_left(line):
+    """(least, most) seconds left that a timer line can mean, or None.
+    "42h left" is anything from 42h to just under 43h."""
+    if len(line) > _CARD_TICK_MAX or _CARD_DUE_NOT_RE.search(line) or not _CARD_DUE_WORD_RE.search(line):
+        return None
+    secs, step = 0, None
+    for n, unit in _CARD_DUE_PART_RE.findall(line):
+        step = _UNIT_SECS[unit[0].lower()]
+        secs += int(n) * step
+    m = _CARD_DUE_CLOCK_RE.search(line)
+    if m:
+        secs += int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3) or 0)
+        step = 1 if m.group(3) else 60
+    return (secs, secs + step) if step else None
+
+
+def card_records(html, cfg):
+    """2.8: every victim card on the page, for the live board:
+    [{"lines": [...], "left": (least, most) seconds or None, "published": bool}].
+    Unlike the blocks used for alerts this keeps the timer. [] = no card layout."""
+    if not html or cfg.get("api_url") or not cfg.get("auto_cards"):
+        return []
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    for sel in ignore_selectors(cfg):
+        for t in soup.select(sel):
+            t.decompose()
+    strip_volatile(soup, keep_timers=True)
+    roots = [el for sel in cfg.get("watch_selectors", []) for el in soup.select(sel)] or [soup]
+    ignore_text = {s.strip().lower() for s in cfg.get("ignore_text", []) if s.strip()}
+    out = []
+    for el in _card_elements(roots, ignore_text):
+        lines = _card_lines(el, ignore_text)
+        if not lines:
+            continue
+        raw = [_WS_RE.sub(" ", x).strip() for x in el.get_text("\n", strip=True).split("\n")]
+        # "<b>42h</b> left" arrives as two lines: also try each short line with the next one
+        tries = raw + [f"{a} {b}" for a, b in zip(raw, raw[1:]) if len(a) <= 20 and len(b) <= 20]
+        left = next((x for x in map(card_time_left, tries) if x), None)
+        published = not left and any(_CARD_PUBLISHED_RE.match(x) for x in lines[1:])
+        out.append({"lines": lines, "left": left, "published": published})
+    return out
+
+
+def _auto_card_blocks(roots, ignore_text):
+    """One block per repeated card, or [] when the page has no card layout."""
+    best = _card_elements(roots, ignore_text)
+    if not best:
+        return []
+    chosen = set(map(id, best))
+
+    blocks, seen = [], set()
+    for el in best:
+        text = " | ".join(_card_lines(el, ignore_text))
+        if len(text) < 3 or text in seen:
+            continue
+        seen.add(text)
+        blocks.append(text)
+
+    # Everything else on the page (banners, "revenue: …" notes) as leaf blocks.
+    for root in roots:
+        for el in root.find_all(BLOCK_TAGS):
+            if el.find(BLOCK_TAGS) or id(el) in chosen or any(id(p) in chosen for p in el.parents):
+                continue
+            text = _WS_RE.sub(" ", el.get_text(separator=" ", strip=True)).strip()
+            if not (_CARD_UI_RE.match(text) or _CARD_LEFT_RE.match(text)):
+                text = _card_untick(text)
+            if (len(text) < 3 or _is_noise_block(text) or _CARD_UI_RE.match(text)
+                    or _CARD_LEFT_RE.match(text) or text.lower() in ignore_text or text in seen):
+                continue
+            seen.add(text)
+            blocks.append(text)
     return blocks
 
 
@@ -802,6 +1042,8 @@ def _clip(text):
 
 def compute_change(old_blocks, new_blocks):
     """Return {added, removed, truncated} comparing two block lists."""
+    old_blocks = [b for b in old_blocks if not _page_furniture(b)]
+    new_blocks = [b for b in new_blocks if not _page_furniture(b)]
     old_norm = {_normalize(b) for b in old_blocks}
     new_seen = {}
     for b in new_blocks:
@@ -813,6 +1055,9 @@ def compute_change(old_blocks, new_blocks):
     added = [orig for norm, orig in new_seen.items() if norm not in old_norm]
     removed = [orig for norm, orig in old_seen.items() if norm not in new_seen]
 
+    # 2.8: the caps below are for display. Keyword matching and the victim list
+    # use the full lists, so a name at entry 45 of a big batch is never missed.
+    added_all, removed_all = added, removed
     truncated = False
     if len(added) > MAX_DIFF_BLOCKS:
         added = added[:MAX_DIFF_BLOCKS]
@@ -825,7 +1070,20 @@ def compute_change(old_blocks, new_blocks):
         "added": [_clip(b) for b in added],
         "removed": [_clip(b) for b in removed],
         "truncated": truncated,
+        "added_all": added_all,
+        "removed_all": removed_all,
     }
+
+
+def _around(text, needle, size=600):
+    """The part of a long block that holds the matched word."""
+    rx = kw_regex(needle)
+    m = rx.search(text) if rx else None
+    i = m.start() if m else -1
+    if len(text) <= size or i < size - 100:
+        return _clip(text)
+    start = max(0, i - size // 2)
+    return "… " + text[start:start + size] + (" …" if start + size < len(text) else "")
 
 
 def content_hash(content):
@@ -852,14 +1110,16 @@ def detect_seizure(cfg, old_blocks, new_blocks):
 # SHARED CHECK LOGIC (used by loop + manual check + Discord bot)
 # ─────────────────────────────────────────────
 
-def process_url(url, cfg, state, manual=False):
-    """Check one URL, update its state entry in place. Returns short status."""
+def process_url(url, cfg, state, manual=False, addr=None):
+    """Check one URL, update its state entry in place. Returns short status.
+    addr: the address to read when it isn't the site's own (its backup, 2.10)."""
+    addr = addr or url
     tag = "[Manual] " if manual else ""
     label = nickname_for(cfg, url)
     add_log("INFO", f"{tag}Checking: {label}")
 
-    old_html = load_snapshot(url)
-    scfg = effective_cfg(cfg, url)   # global config + this site's overrides
+    old_html = load_snapshot(addr)
+    scfg = address_cfg(cfg, url, addr)   # global config + this site's overrides
 
     # Reliability: figure out how many content blocks a fully-loaded page should
     # have (based on the last good snapshot, plus an optional floor), then retry
@@ -895,14 +1155,14 @@ def process_url(url, cfg, state, manual=False):
         rendered = False
         if scfg.get("use_browser", True):
             try:
-                html = render_page(url, scfg, screenshot_path=shot)
+                html = render_page(addr, scfg, screenshot_path=shot)
                 rendered = True
             except Exception as e:
                 add_log("WARN", f"Browser render failed for {label} "
                                 f"(attempt {attempt}/{attempts}): {e} - using plain fetch")
-                html = fetch_url(url, scfg)
+                html = fetch_url(addr, scfg)
         else:
-            html = fetch_url(url, scfg)
+            html = fetch_url(addr, scfg)
 
         # 1.2: first time a known layout is seen (new site added in the GUI),
         # pick up its profile so retries and the floor apply to this check.
@@ -923,7 +1183,7 @@ def process_url(url, cfg, state, manual=False):
             break
         add_log("INFO", f"{label}: page only partly loaded ({got} of ~{expected} expected) "
                         f"on attempt {attempt}/{attempts} - waiting, then retrying…")
-        if scfg.get("new_circuit_between_attempts") and is_onion(url):
+        if scfg.get("new_circuit_between_attempts") and is_onion(addr):
             if tor_new_circuit(scfg):
                 add_log("INFO", f"{label}: switched to a fresh Tor circuit for the next try")
         time.sleep(max(0, int(scfg.get("render_retry_delay_ms", 5000))) / 1000)
@@ -962,22 +1222,46 @@ def process_url(url, cfg, state, manual=False):
                         f"{floor}) - skipped this check"
                         + (" and kept the last good copy" if prev.get("hash") else ""))
         state[url] = {**prev, "last_checked": now, "status": "error"}
+        _safe(debug_record, cfg, scfg, url, "partial", old_html, html, note=f"{got} items, floor {floor}")
+        _safe(debug_event, cfg, url, "partial", items=got, floor=floor)
         return "error"
+    if scfg.get("board"):
+        _board_pages[url] = (html, scfg)       # 2.8: _check_one notes it if the check ends well
+    _seen_pages[url] = (html, scfg, addr)      # 2.15: the same, for Client Watch and watched posts
 
     # 1.2: extraction format changed since the stored baseline (API mode
     # switched on, a layout profile recognised, new selectors). Diffing across
     # formats would flag every line, so store a fresh baseline quietly.
     if prev.get("hash") and prev.get("fmt") != fmt:
-        save_snapshot(url, html, scfg, do_screenshot=not rendered)
-        state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline"}
+        _safe(debug_record, cfg, scfg, url, "baseline", old_html, html,
+              note=f"format {prev.get('fmt')} -> {fmt}; old blocks shown in the NEW format")
+        _safe(debug_event, cfg, url, "rebaseline", old_fmt=prev.get("fmt"), fmt=fmt, items=got)
+        save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
+        state[url] = {**prev, "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now, "status": "baseline"}
         add_log("INFO", f"{label}: how this site is read has changed, so a fresh baseline "
                         f"was stored without alerting ({got} items)")
         return "baseline"
 
-    if not prev or "hash" not in prev:
-        save_snapshot(url, html, scfg, do_screenshot=not rendered)
+    # 2.10: the site's other address (or the one it had before an edit) already
+    # named its victims. A first look at this one alerts only the ones it adds.
+    known = known_text(cfg, url, addr, prev)
+    first = None
+    if known and not prev.get("hash"):
+        n_known, n_new, fresh = first_look(html, scfg, addr, known)
+        if not n_known and addr != url:
+            raise RuntimeError("the backup loaded but lists none of the victims already known")
+        # More strangers than known victims: a longer list or another page, not news.
+        first = fresh if n_new <= n_known else None
+        add_log("INFO", f"{label}: first look at {addr}: {n_known} already known, {n_new} not"
+                        + ("" if first or not n_new else " (too many to be new, so not alerted)"))
+
+    if not prev.get("hash") and not first:
+        save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
         state[url] = {
-            "hash": h, "fmt": fmt, "last_checked": now, "status": "baseline",
+            **prev,
+            "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now, "status": "baseline",
+            # 2.10: nothing to check this first load against, so the next one confirms it
+            "unconfirmed": not known,
             "history": prev.get("history", []),
             "last_diff": prev.get("last_diff"),
             "last_changed": prev.get("last_changed"),
@@ -988,15 +1272,46 @@ def process_url(url, cfg, state, manual=False):
         add_log("INFO", f"Baseline stored for {label} (hash: {h[:12]}…)")
         return "baseline"
 
-    if prev["hash"] != h:
+    unconfirmed = prev.get("unconfirmed")
+    prev = {k: v for k, v in prev.items() if k != "unconfirmed"}
+
+    if first or prev["hash"] != h:
+        if first:
+            old_html = None
         old_blocks = content_blocks(old_html, scfg) if old_html else []
         new_blocks = content_blocks(html, scfg)
-        diff = compute_change(old_blocks, new_blocks)
+        diff = compute_change([], first) if first else compute_change(old_blocks, new_blocks)
+        added_all, removed_all = diff.pop("added_all"), diff.pop("removed_all")   # not kept in state
+
+        # 2.10: a site just added whose page is suddenly much longer on the second
+        # look had only partly loaded on the first. That isn't a batch of victims.
+        if unconfirmed and len(added_all) >= max(5, len(old_blocks) // 3):
+            save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
+            state[url] = {**prev, "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now,
+                          "status": "baseline"}
+            add_log("WARN", f"{label}: the first load after adding this site was incomplete "
+                            f"({len(old_blocks)} items, now {len(new_blocks)}), so a new baseline was "
+                            f"stored without alerting")
+            _safe(debug_record, cfg, scfg, url, "baseline", old_html, html, old_blocks, new_blocks,
+                  note="first load was incomplete")
+            return "baseline"
+
+        # 2.10: leave out what the site's other address already showed.
+        if known and not first:
+            a2, r2 = _safe(drop_known, url, addr, prev, old_html, html, scfg, added_all, removed_all,
+                           known) or (added_all, removed_all)
+            if (len(a2), len(r2)) != (len(added_all), len(removed_all)):
+                added_all, removed_all = a2, r2
+                diff = {"added": [_clip(b) for b in a2[:MAX_DIFF_BLOCKS]],
+                        "removed": [_clip(b) for b in r2[:MAX_DIFF_BLOCKS]],
+                        "truncated": max(len(a2), len(r2)) > MAX_DIFF_BLOCKS}
 
         # 2.4.1: entries that only slid onto the next page aren't "removed".
         if cfg.get("ignore_paged_out", True) and diff["removed"] and diff["added"]:
-            drop = set(_safe(paged_out_blocks, old_html, html, scfg, diff, url) or [])
+            full = {"added": [_clip(b) for b in added_all], "removed": [_clip(b) for b in removed_all]}
+            drop = set(_safe(paged_out_blocks, old_html, html, scfg, full, addr) or [])
             if drop:
+                removed_all = [b for b in removed_all if _clip(b) not in drop]
                 diff["paged_out"] = [b for b in diff["removed"] if b in drop]
                 diff["removed"] = [b for b in diff["removed"] if b not in drop]
                 n_po = len(diff["paged_out"])
@@ -1008,9 +1323,10 @@ def process_url(url, cfg, state, manual=False):
         # render-to-render reflow. Update the stored hash + snapshot so it
         # stops re-firing, but do NOT alert.
         if not diff["added"] and not diff["removed"]:
-            save_snapshot(url, html, scfg, do_screenshot=False)
+            save_snapshot(addr, html, scfg, do_screenshot=False)
             add_log("INFO", f"No real change for {label} (only page furniture shifted) - not alerting")
-            state[url] = {**prev, "hash": h, "fmt": fmt, "last_checked": now, "status": "ok"}
+            _safe(debug_event, cfg, url, "furniture", blocks=len(new_blocks))
+            state[url] = {**prev, "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now, "status": "ok"}
             return "ok"
 
         # Collapse guard: the rendered content dropped to almost nothing while
@@ -1026,13 +1342,16 @@ def process_url(url, cfg, state, manual=False):
                             f"skipped this check and kept the last good copy")
             state[url] = {**prev, "last_checked": now, "status": "error",
                           "last_error": f"Page only partly loaded ({len(new_blocks)} of ~{len(old_blocks)} items)"}
+            _safe(debug_record, cfg, scfg, url, "partial", old_html, html, old_blocks, new_blocks,
+                  note="collapse guard")
+            _safe(debug_event, cfg, url, "partial", blocks=len(new_blocks), had=len(old_blocks))
             if cfg.get("discord_partial_load_notices") and _dc_enabled(cfg):
                 _safe(dc_ops, cfg, f"🌫️ {label}: partial load skipped",
                       f"Only {len(new_blocks)} of ~{len(old_blocks)} items came through, so this check "
                       f"was skipped and the last good copy kept.", DC_GREY)
             return "error"
 
-        save_snapshot(url, html, scfg, do_screenshot=not rendered)
+        save_snapshot(addr, html, scfg, do_screenshot=not rendered, shot=shot)
         archive_screenshot(url, now)
 
         history = list(prev.get("history", []))
@@ -1054,7 +1373,7 @@ def process_url(url, cfg, state, manual=False):
         if cfg.get("keyword_alerts_enabled") and diff["added"]:
             watch = [k for k in cfg.get("keywords", []) if k.strip().lower() not in
                      {f.strip().lower() for f in fired}]
-            hits = match_keywords(diff["added"], watch)
+            hits = [(k, _around(b, k)) for k, b in match_keywords(added_all, watch)]
 
         # dev 1.39: the second escalation path. A priority site escalates on
         # EVERY change with no keyword involved and no fire-once, because for a
@@ -1106,16 +1425,37 @@ def process_url(url, cfg, state, manual=False):
         # 2.0: what the change means, victim by victim (presentation only)
         items = []
         if cfg.get("discord_smart_alerts", True):
-            items = _safe(describe_change, old_html, html, scfg, diff, url, now) or []
+            full = {**diff, "added": [_clip(b) for b in added_all], "removed": [_clip(b) for b in removed_all]}
+            items = _safe(describe_change, old_html, html, scfg, full, addr, now) or []
+        # 2.8: a site with its own live board: note who is on the page (and their
+        # timers) first, so the alert can say who is publishing and when.
+        if scfg.get("board"):
+            _safe(board_note, cfg, url, html, scfg, items, state)
+            items = _safe(board_enrich, cfg, url, items) or items
+        # 2.7.6: the same victim on a second address of the same group (a mirror,
+        # a clearnet copy) was already alerted; don't alert it twice.
+        mirror_dupes = []
+        if items and cfg.get("mirror_dedupe", True):
+            items, mirror_dupes = _split_mirror_dupes(cfg, url, items, state, now)
+        rec = _safe(debug_record, cfg, scfg, url, "changed", old_html, html, old_blocks, new_blocks,
+                    diff, items)
+        _safe(debug_event, cfg, url, "changed", added=len(diff["added"]), removed=len(diff["removed"]),
+              items=[f'{it.get("type")}: {it.get("name")}' for it in items][:20],
+              record=os.path.basename(rec) if rec else None)
         state[url] = {
             **prev,   # 1.6: keep health / seizure bookkeeping across changes
-            "hash": h, "fmt": fmt, "last_checked": now, "last_changed": now,
+            "hash": h, "fmt": fmt, "seen_at": now, "last_checked": now, "last_changed": now,
             "status": "changed", "last_diff": diff, "history": history,
             "keywords_fired": fired, "keyword_log": klog,
             "checks": prev.get("checks", []),
             "last_items": items,
+            "alerted": _alerted_keys(prev, items + mirror_dupes, now),
         }
-        ok, detail = notify_change(cfg, url, diff, items)
+        if mirror_dupes and not items:
+            add_log("INFO", f"Not alerted: {label} — already alerted from another address in its group "
+                            f"({', '.join(it['name'] for it in mirror_dupes[:3])})")
+            return "changed"
+        ok, detail = notify_change(cfg, url, diff, items, _safe(batch_headline, cfg, url, items))
         if ok:
             add_log("INFO", "Telegram notification + screenshot sent")
         elif cfg.get("telegram_enabled"):
@@ -1135,8 +1475,50 @@ def process_url(url, cfg, state, manual=False):
 
     # No change
     add_log("INFO", f"No change: {label} (hash: {h[:12]}…)")
-    state[url] = {**prev, "last_checked": now, "status": "ok"}
+    _safe(debug_event, cfg, url, "no_change")
+    state[url] = {**prev, "seen_at": now, "last_checked": now, "status": "ok"}
     return "ok"
+
+
+MIRROR_WINDOW_HOURS = 72
+_seen_pages = {}       # 2.15: url -> (html, site cfg, address), for Client Watch and watched posts
+_board_pages = {}      # 2.8: url -> (html, site cfg) of the check in progress, for the live board
+
+
+def _item_key(it):
+    return f'{it.get("type")}:{_alnum_key(it.get("name"))}'
+
+
+def _alnum_key(s):
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def _alerted_keys(prev, items, now):
+    """2.7.6: recent alerted victims for this address, [key, time], newest first."""
+    keys = [[_item_key(it), now] for it in items]
+    return (keys + list(prev.get("alerted") or []))[:600]
+
+
+def _split_mirror_dupes(cfg, url, items, state, now):
+    """Split items into (new to the group, already alerted from another address
+    in the same group within MIRROR_WINDOW_HOURS). Groups come from the site's
+    group setting, so mirrors added from ransomware.live count too."""
+    group = site_group(cfg, url).strip().lower()
+    try:
+        cutoff = (datetime.fromisoformat(now) - timedelta(hours=MIRROR_WINDOW_HOURS)).isoformat(timespec="seconds")
+    except ValueError:
+        return items, []
+    seen = set()
+    for u in cfg.get("urls", []):
+        if u == url or site_group(cfg, u).strip().lower() != group:
+            continue
+        for key, ts in (state.get(u) or {}).get("alerted") or []:
+            if ts >= cutoff:
+                seen.add(key)
+    if not seen:
+        return items, []
+    fresh = [it for it in items if _item_key(it) not in seen]
+    return fresh, [it for it in items if _item_key(it) in seen]
 
 
 def record_check(state, url, up):
@@ -1159,8 +1541,16 @@ def _check_one(url, cfg, state, manual=False):
             add_log("INFO", f"{tag}{label}: a check is already running, skipping this one")
             return "busy"
         try:
-            result = process_url(url, cfg, state, manual=manual)
+            _board_pages.pop(url, None)
+            _seen_pages.pop(url, None)
+            result = check_site(url, cfg, state, manual=manual)
             record_check(state, url, result != "error")
+            page = _board_pages.pop(url, None)
+            if page and result in ("ok", "baseline"):     # "changed" noted it before alerting
+                _safe(board_note, cfg, url, page[0], page[1], None, state, result == "baseline")
+            seen = _seen_pages.pop(url, None)
+            if seen and result in ("ok", "baseline", "changed"):
+                _safe(note_page, cfg, url, *seen)
         finally:
             _release_check(url)
     except Exception as e:
@@ -1171,30 +1561,35 @@ def _check_one(url, cfg, state, manual=False):
         state[url] = entry
         record_check(state, url, False)
         _safe(record_check_result, cfg, state, url, "error", str(e))
+        _safe(update_board, cfg, url, state)
+        _safe(update_client_board, None, state)
         return "error"
     _safe(record_check_result, cfg, state, url, result)
+    _safe(update_board, cfg, url, state)
+    _safe(update_client_board, None, state)
     return result
 
 
 def monitor_loop():
     global monitor_running, _next_check_at
     while monitor_running:
-        cfg = load_config()
-        loaded_at = time.time()
-        state = load_state()
-        paused = set(cfg.get("paused_urls", []))
-        _safe(watch_tor, cfg)
+        with check_run():
+            cfg = load_config()
+            loaded_at = time.time()
+            state = load_state()
+            paused = set(cfg.get("paused_urls", []))
+            _safe(watch_tor, cfg)
 
-        if not cfg["urls"]:
-            add_log("WARN", "No URLs configured, sleeping…")
-        else:
-            for url in cfg["urls"]:
-                if url in paused:
-                    add_log("INFO", f"Skipping paused site: {nickname_for(cfg, url)}")
-                    continue
-                _check_one(url, cfg, state, manual=False)
-            apply_pending_kw_resets(state, loaded_at)
-            save_state(state)
+            if not cfg["urls"]:
+                add_log("WARN", "No URLs configured, sleeping…")
+            else:
+                for url in cfg["urls"]:
+                    if url in paused:
+                        add_log("INFO", f"Skipping paused site: {nickname_for(cfg, url)}")
+                        continue
+                    _check_one(url, cfg, state, manual=False)
+                apply_pending_kw_resets(state, loaded_at)
+                save_state(state)
 
         interval = cfg.get("interval_seconds", 1800)
         _next_check_at = _now_epoch() + int(interval)
@@ -1239,17 +1634,18 @@ def start_manual_check(urls=None, source="dashboard"):
     """CHECK NOW in the background. urls=None means every active site; an
     explicit list (from the Discord bot) is checked even if paused."""
     def do_check():
-        cfg = load_config()
-        loaded_at = time.time()
-        state = load_state()
-        paused = set(cfg.get("paused_urls", []))
-        for url in (urls or cfg["urls"]):
-            if urls is None and url in paused:
-                add_log("INFO", f"[Manual] Skipping paused site: {nickname_for(cfg, url)}")
-                continue
-            _check_one(url, cfg, state, manual=True)
-        apply_pending_kw_resets(state, loaded_at)
-        save_state(state)
+        with check_run():
+            cfg = load_config()
+            loaded_at = time.time()
+            state = load_state()
+            paused = set(cfg.get("paused_urls", []))
+            for url in (urls or cfg["urls"]):
+                if urls is None and url in paused:
+                    add_log("INFO", f"[Manual] Skipping paused site: {nickname_for(cfg, url)}")
+                    continue
+                _check_one(url, cfg, state, manual=True)
+            apply_pending_kw_resets(state, loaded_at)
+            save_state(state)
         _safe(dc_update_status_board, cfg, state)
 
     if source != "dashboard":
@@ -1293,13 +1689,14 @@ def set_priority(url, flag=None):
 # one of this module's names, everything above already exists, so the
 # modules can use each other without circular-import errors.
 from webmon.core import (
-    _acquire_check, _in_background, _release_check, _safe, add_log,
+    _acquire_check, _in_background, _release_check, _safe, add_log, check_run,
     apply_pending_kw_resets, DC_GREY, effective_cfg, HISTORY_LIMIT, KEYWORD_LOG_LIMIT,
     load_config, load_state, MAX_BLOCK_CHARS, MAX_DIFF_BLOCKS, nickname_for,
     save_config, save_state, SNAPSHOT_DIR, UPTIME_CHECKS, url_to_filename,
 )  # noqa: E402
+from webmon.backup import address_cfg, check_site, drop_known, first_look, known_text  # noqa: E402
 from webmon.telegram import (
-    match_keywords, notify_change, notify_escalation, notify_ha_webhook,
+    kw_regex, match_keywords, notify_change, notify_escalation, notify_ha_webhook,
 )  # noqa: E402
 from webmon.discord_out import (
     _dc_enabled, _now_epoch, dc_monitor_state, dc_notify_change, dc_notify_escalation,
@@ -1307,8 +1704,11 @@ from webmon.discord_out import (
     record_check_result, watch_tor,
 )  # noqa: E402
 from webmon.discord_channels import (
-    refresh_discord_names,
+    refresh_discord_names, site_group,
 )  # noqa: E402
+from webmon.debuglog import debug_event, debug_record  # noqa: E402
+from webmon.board import batch_headline, board_enrich, board_note, update_board  # noqa: E402
+from webmon.clients import note_page, update_client_board  # noqa: E402
 from webmon.records import (
     describe_change, flag, paged_out_blocks, save_boxes,
 )  # noqa: E402

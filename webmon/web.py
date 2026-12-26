@@ -4,7 +4,6 @@ Split out of webmon_gui.py in 2.5.0: the code was moved, not changed.
 """
 
 import os
-import shutil
 import subprocess
 import threading
 import time
@@ -165,6 +164,8 @@ def update_config():
         _in_background(refresh_discord_names)
     if any(k in data for k in ("discord_deadline_channel", "discord_deadline_webhook_url")):
         _in_background(update_deadline_board)
+    if any(k in data for k in ("discord_client_channel", "keywords")):
+        _in_background(update_client_board)
     if any(k in data for k in ("morning_brief_enabled", "rlive_race_feed")):
         _in_background(ensure_feature_channels)
     return jsonify({"ok": True})
@@ -181,6 +182,9 @@ def add_url():
         return jsonify({"ok": False, "error": "Empty URL"})
     if url in cfg["urls"]:
         return jsonify({"ok": False, "error": "URL already exists"})
+    if url in all_addresses(cfg):
+        return jsonify({"ok": False, "error": "That address is already the backup of another site"})
+    forget_files(url)          # 2.10: copies left over from a site removed earlier
     cfg["urls"].append(url)
     if nickname:
         cfg.setdefault("nicknames", {})[url] = nickname
@@ -215,6 +219,7 @@ def remove_url():
     idx = data.get("index", -1)
     if 0 <= idx < len(cfg["urls"]):
         removed = cfg["urls"].pop(idx)
+        backup = backup_of(cfg, removed)
         cfg.get("nicknames", {}).pop(removed, None)
         # dev 1.39: also drop the per-site overrides, so a removed site doesn't
         # leave orphaned api_url/priority settings behind in the config.
@@ -225,11 +230,29 @@ def remove_url():
         state = load_state()
         state.pop(removed, None)
         save_state(state)
-        shutil.rmtree(shot_history_dir(removed), ignore_errors=True)
+        forget_files(removed)
+        if backup:
+            forget_files(backup)
         add_log("INFO", f"Site removed: {removed}")
         if cfg.get("discord_group_channels"):
             _in_background(sync_group_channels)
     return jsonify({"ok": True})
+
+
+@app.route("/api/urls", methods=["PUT"])
+def edit_url():
+    """2.9: change a site's address, keeping its settings and history."""
+    data = request.json or {}
+    ok, msg = change_url(data.get("url"), data.get("new_url"))
+    return jsonify({"ok": True, "note": msg} if ok else {"ok": False, "error": msg})
+
+
+@app.route("/api/site_backup", methods=["POST"])
+def site_backup():
+    """2.10: set, change or ("") clear a site's backup address."""
+    data = request.json or {}
+    ok, msg = set_backup(data.get("url"), data.get("backup_url"))
+    return jsonify({"ok": True, "note": msg} if ok else {"ok": False, "error": msg})
 
 
 @app.route("/api/nickname", methods=["POST"])
@@ -360,6 +383,31 @@ def discord_test():
     return _dc_result(*dc_test(load_config(), target))
 
 
+@app.route("/api/debug/bundle", methods=["GET"])
+def api_debug_bundle():
+    """2.7.7: the debug bundle as a download, so no SSH is needed.
+    ?url=<site address> (empty = every site), ?last=<records per site, 1-20>."""
+    from flask import after_this_request, send_file
+    match = (request.args.get("url") or "").strip()
+    try:
+        last = max(1, min(20, int(request.args.get("last", 3))))
+    except ValueError:
+        last = 3
+    path, msg = bundle(match, last)
+    if not path:
+        return jsonify({"ok": False, "error": msg}), 404
+
+    @after_this_request
+    def _cleanup(resp):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return resp
+    return send_file(path, mimetype="application/zip", as_attachment=True,
+                     download_name=os.path.basename(path))
+
+
 @app.route("/api/discord/sample", methods=["POST"])
 def discord_sample():
     cfg = load_config()
@@ -435,10 +483,76 @@ def deadlines_add():
         due = parse_user_due(str(data["due"]))
         if not due:
             return jsonify({"ok": False, "error": "Couldn't read that date. Try 2026-12-05 03:55 (UTC) or 2d 4h"})
-    d, need = add_deadline(url, block, due, added_by="dashboard", seen_iso=data.get("seen"))
-    if need:
-        return jsonify({"ok": False, "need_date": True})
-    return jsonify({"ok": True, "deadline": d})
+    return _watch_result(*watch_post(url, block, due, seen_iso=data.get("seen")))
+
+
+def _watch_result(d, need, **more):
+    if d:
+        return jsonify({"ok": True, "deadline": d})
+    if need == "need_date":
+        return jsonify({"ok": False, "need_date": True, **more})
+    return jsonify({"ok": False, "error": "This post is already published" if need == "published" else need})
+
+
+@app.route("/api/watch_link", methods=["POST"])
+def watch_link_add():
+    """2.15: watch a post by its own address. Reads the timer from the page."""
+    data = request.json or {}
+    due = parse_user_due(str(data["due"])) if data.get("due") else None
+    if data.get("due") and not due:
+        return jsonify({"ok": False, "error": "Couldn't read that date. Try 2026-12-05 03:55 (UTC) or 2d 4h"})
+    d, need, url, block = watch_link(data.get("link"), due)
+    return _watch_result(d, need, url=url, block=block)
+
+
+@app.route("/api/posts", methods=["GET"])
+def posts_list():
+    """2.15: every post listed right now, to pick one to watch."""
+    posts, total = search_posts(load_config(), request.args.get("q", ""), request.args.get("url", ""))
+    return jsonify({"posts": posts, "total": total})
+
+
+# ── 2.15: Client Watch ──
+
+@app.route("/api/clients", methods=["GET"])
+def clients_list():
+    cfg = load_config()
+    return jsonify({"rows": client_table(cfg), "groups": [g for g, _ in groups_of(cfg)],
+                    "rlive": rl_enabled(cfg), "alerts": bool(cfg.get("keyword_alerts_enabled"))})
+
+
+@app.route("/api/clients", methods=["POST"])
+def clients_set():
+    """Add a client, or change its group. Body: {"name", "scope", "add"}."""
+    data = request.json or {}
+    cfg = load_config()
+    if data.get("add") and any(k.strip().lower() == str(data.get("name") or "").strip().lower() for k in cfg.get("keywords", [])):
+        return jsonify({"ok": False, "error": "Already on the list"})
+    scope = str(data.get("scope") or "*")
+    if scope not in ("*", "*rl") and scope not in [g for g, _ in groups_of(cfg)]:
+        return jsonify({"ok": False, "error": "Unknown group"})
+    ok, err = set_client(data.get("name"), scope)
+    return jsonify({"ok": ok, "error": err})
+
+
+@app.route("/api/clients", methods=["DELETE"])
+def clients_remove():
+    return jsonify({"ok": remove_client((request.json or {}).get("name"))})
+
+
+@app.route("/api/clients/detail", methods=["GET"])
+def clients_detail():
+    return jsonify(client_detail(load_config(), request.args.get("name", "")))
+
+
+@app.route("/api/clients/check", methods=["POST"])
+def check_some():
+    """Check named sites now (Client Watch's "Check now")."""
+    cfg = load_config()
+    urls = [u for u in (request.json or {}).get("urls", []) if u in cfg["urls"]]
+    if urls:
+        start_manual_check(urls)
+    return jsonify({"ok": bool(urls), "error": None if urls else "No site to check"})
 
 
 @app.route("/api/deadlines", methods=["DELETE"])
@@ -706,6 +820,8 @@ from webmon.engine import (
     set_paused, set_priority, shot_history_dir, start_manual_check, start_monitor,
     stop_monitor,
 )  # noqa: E402
+from webmon.backup import all_addresses, backup_of, set_backup  # noqa: E402
+from webmon.moves import change_url, forget_files  # noqa: E402
 from webmon.telegram import (
     _tg_escape, notify_ha_webhook, send_telegram,
 )  # noqa: E402
@@ -714,7 +830,7 @@ from webmon.discord_out import (
     dc_send_digest, dc_test, dc_update_status_board, dc_valid_hook,
 )  # noqa: E402
 from webmon.deadlines import (
-    add_deadline, clean_label, list_deadlines, parse_user_due, remove_deadline,
+    clean_label, list_deadlines, parse_user_due, remove_deadline,
     start_deadline_loop, update_deadline_board,
 )  # noqa: E402
 from webmon.rlive import (
@@ -731,3 +847,8 @@ from webmon.discord_bot import (
 from webmon import engine as wm_engine  # noqa: E402  (monitor_running change at run time)
 from webmon.brief import ensure_feature_channels, send_brief  # noqa: E402
 from webmon.race import update_race_board  # noqa: E402
+from webmon.clients import (  # noqa: E402
+    detail as client_detail, groups_of, remove_client, search_posts, set_client, table as client_table,
+    update_client_board, watch_link, watch_post,
+)
+from webmon.debuglog import bundle  # noqa: E402  (2.7.7: dashboard download)

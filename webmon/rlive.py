@@ -197,8 +197,7 @@ def _rl_load():
 
 
 def _rl_save(st):
-    with open(RLIVE_STATE_FILE, "w") as f:
-        json.dump(st, f, indent=2)
+    write_json(RLIVE_STATE_FILE, st)
 
 
 def rl_watch_keywords(cfg=None, force=False):
@@ -229,7 +228,7 @@ def rl_watch_keywords(cfg=None, force=False):
         text = f"{_v(v, 'victim', 'post_title')} {_v(v, 'website')} {_v(v, 'description')}"
         for kw, src in kws:
             tag = f"{_v(v, 'id') or text[:80]}|{kw.lower()}"
-            if tag in seen or kw.strip().lower() not in text.lower():
+            if tag in seen or not kw_hit(text, [kw]):
                 continue
             seen.add(tag)
             fired += 1
@@ -275,7 +274,7 @@ def rl_global_feed(cfg, victims):
         name, group = _v(v, "victim", "post_title"), _v(v, "group", "group_name")
         cc = str(_v(v, "country")).upper()
         text = f"{name} {_v(v, 'website')}".lower()
-        hit = any(k in text for k in kws)
+        hit = kw_hit(text, kws)
         seen_w = _seen_by_webmon(state, cfg, v)
         bits = [f"**{_md(group)}**"]
         if _v(v, "activity"):
@@ -687,7 +686,8 @@ def rl_url_watch(cfg=None, force=False):
     paused = set(cfg.get("paused_urls", []))
     for u, ln in links.items():
         if ln["group"] and u not in paused:
-            down = bool((state.get(u) or {}).get("down_alerted"))
+            s_ = state.get(u) or {}
+            down = bool(s_.get("down_alerted") or s_.get("backup_told"))   # main address dead
             groups[ln["group"]] = groups.get(ln["group"], False) or down
             sites.setdefault(ln["group"], u)   # 2.7.2: its Discord channel gets the alert
     if not groups:
@@ -698,7 +698,7 @@ def rl_url_watch(cfg=None, force=False):
         every = 6 * 3600
     st = _rl_load()
     uw = st.setdefault("url_watch", {})
-    mine = {_host(u) for u in cfg.get("urls", [])}
+    mine = {_host(u) for u in all_addresses(cfg)}
     fired = 0
     for name, down in groups.items():
         ent = uw.setdefault(name.lower(), {})
@@ -734,7 +734,7 @@ def rl_url_watch(cfg=None, force=False):
 
 def _rl_autoadd(group, url):
     cfg = load_config()
-    if url in cfg["urls"] or _host(url) in {_host(u) for u in cfg["urls"]}:
+    if url in cfg["urls"] or _host(url) in {_host(u) for u in all_addresses(cfg)}:
         return False
     cfg["urls"].append(url)
     cfg.setdefault("nicknames", {})[url] = f"{group} (new URL)"
@@ -780,8 +780,9 @@ def rl_notify_new_url(cfg, group, loc, down=False, added=False, site_url=None):
 # modules can use each other without circular-import errors.
 from webmon.core import (
     _safe, add_log, DC_AMBER, DC_BLUE, DC_RED, load_config, load_state, nickname_for,
-    read_version, save_config,
+    read_version, save_config, write_json,
 )  # noqa: E402
+from webmon.backup import all_addresses  # noqa: E402
 from webmon.discord_out import (
     _bot_can_post, _btn, _components, _dc_enabled, _dc_hook, _dc_load_rt, _dc_mention,
     _dc_request, _dc_save_rt, _footer, _md, _rel, _trim, _utc_iso, dc_send,
@@ -798,4 +799,5 @@ from webmon.records import (
     _favicon, flag,
 )  # noqa: E402
 from webmon.race import race_after_poll  # noqa: E402
+from webmon.telegram import kw_hit  # noqa: E402
 from webmon.records import _alnum  # noqa: E402

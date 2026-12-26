@@ -7,9 +7,11 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -20,7 +22,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.7.2"
+APP_VERSION = "2.15.0"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -44,6 +46,12 @@ SNAPSHOT_DIR = os.path.expanduser(_env("WEBMON_SNAPSHOTS", "~/webmon_snapshots")
 # its own WEBMON_STATE can never post into the live install's threads.
 DISCORD_STATE_FILE = os.path.expanduser(_env(
     "WEBMON_DISCORD_STATE", os.path.splitext(STATE_FILE)[0] + "_discord.json"))
+# 2.8: who is on each live board (webmon/board.py)
+BOARD_FILE = os.path.expanduser(_env(
+    "WEBMON_BOARDS", os.path.splitext(STATE_FILE)[0] + "_boards.json"))
+# 2.15: which client was found on which site (webmon/clients.py)
+CLIENTS_FILE = os.path.expanduser(_env(
+    "WEBMON_CLIENTS", os.path.splitext(STATE_FILE)[0] + "_clients.json"))
 APP_LABEL = "DKrypt webmon [DEV]" if IS_DEV else "DKrypt webmon"
 LOG_LINES = deque(maxlen=500)
 
@@ -58,6 +66,7 @@ DEFAULT_CONFIG = {
     "urls": [],
     "nicknames": {},        # { url: "Nickname" }  - additive, optional
     "paused_urls": [],       # [ url, ... ]          - additive, optional
+    "moved_urls": {},        # 2.9: { old url hash: new url }, for buttons on old Discord alerts
     "interval_seconds": 1800,
     "tor_proxy": "socks5h://127.0.0.1:9050",
     "text_only": True,
@@ -73,7 +82,12 @@ DEFAULT_CONFIG = {
     # Matched case-insensitively against newly-added content on active sites.
     "keyword_alerts_enabled": False,
     "keyword_chat_id": "",
-    "keywords": [],
+    "keywords": [],                       # 2.15: the clients on the main page
+    "client_groups": {},                  # 2.15: {client in lower case: group name, "*" all, "*rl" all + ransomware.live}
+    # 2.7.4: keep before/after copies of every alerting check in ~/webmon_debug
+    # (see webmon/debuglog.py). Bundle with: python3 debug_bundle.py <site>
+    "debug_capture": True,
+    "debug_capture_keep": 20,                  # records kept per site
     # dev 1.38: wake-me-up path. On a keyword match, POST the hit to a Home
     # Assistant webhook so an automation can turn lights on / blast a speaker.
     # URL looks like: http://homeassistant.local:8123/api/webhook/<webhook_id>
@@ -102,6 +116,7 @@ DEFAULT_CONFIG = {
     "discord_group_channels": False,      # 1.8: ALSO post each alert to a bot-made channel per group
     "discord_channel_icons": True,        # 1.9: 🟢 active / ⏸ paused at the start of channel + thread names
     "discord_channel_down_icon": True,    # 1.9: 🔴 while a site is down (renames are rate-limited by Discord)
+    "discord_client_channel": True,       # 2.15: bot makes #client-watch, the Client Watch table as one live message
     "discord_deadline_channel": True,     # 1.9: bot makes #deadlines with a countdown board
     "discord_keyword_webhook_url": "",    # optional loud channel for keyword + seizure hits
     "discord_keyword_mention": "",        # role ID to ping, or "everyone" / "here"
@@ -116,6 +131,14 @@ DEFAULT_CONFIG = {
     "discord_screenshots": True,          # cropped preview in the alert embed
     "discord_attach_full_screenshot": True,
     "discord_victim_cards": True,         # one card per new entry
+    "discord_images_below": True,
+    "telegram_screenshots": True,         # 2.7.6: screenshot sent silently after the alert text
+    "mirror_dedupe": True,                # 2.7.6: one alert per victim across a group's addresses         # 2.7.5: pictures in a silent message under the alert
+    "discord_boards": True,               # 2.8: live board channel for sites with a "board" name (needs the bot)
+    "discord_board_countries": "AU, NZ",  # 2.11: the countries a board shows; also first in batch alerts
+    "discord_board_deadline_alerts": True,  # 2.12: tell me when a board timer is extended or cut short
+    "discord_board_reminders": True,      # 2.12: 1 hour before a board victim is due
+    "discord_batch_min": 5,               # 2.8: board sites: this many victims at once = one summary + a thread
     "discord_smart_alerts": True,         # 2.0: one card per victim, facts, change types, cropped screenshots
     "discord_alert_removals": True,       # alert when entries only disappear
     "discord_health_alerts": True,        # site down / recovered
@@ -237,6 +260,26 @@ DEFAULT_CONFIG = {
             "wait_until": "commit",
             "ignore_text": ["INTERLOCK"],
         },
+        # 2027 Dataleaks (2.7.3): the victim name on each card is an inline tag
+        # the leaf heuristic never reads, so alerts showed only the write-up
+        # with no company name. auto_cards finds the repeated cards itself and
+        # makes one block per card ("TWPD LAW | Hundreds of clinical files…").
+        # The "69h left" timer and "SHOW MORE" are dropped from each card.
+        # Switching it on re-baselines quietly (format_signature), no flood.
+        "http://2027-dataleaks.at/": {
+            "auto_cards": True,
+            "board": "2027",          # 2.8: own live board (#2027-board) + batch alerts
+        },
+        # 2.7.8: the onion copy has the same cards. Without card mode the heading
+        # link (uq.edu.au) was dropped and alerts named victims by their write-up.
+        "http://io5eso7g5lblpq5jq5qyfsqvt45s7t3hsvw2k3wj7rm6ftekn6fadgqd.onion": {
+            "auto_cards": True,
+            "board": "2027",          # 2.8: own live board (#2027-board) + batch alerts
+        },
+        "http://io5eso7g5lblpq5jq5qyfsqvt45s7t3hsvw2k3wj7rm6ftekn6fadgqd.onion/": {
+            "auto_cards": True,
+            "board": "2027",          # 2.8: own live board (#2027-board) + batch alerts
+        },
         # Qilin: server-rendered PHP (Yii), names present in initial HTML, so no
         # count-wait/retry needed. But the victim NAME is <a class="item_box-title">
         # while the generic leaf heuristic grabs the sibling <p class="item_box-info">
@@ -285,6 +328,31 @@ def _acquire_check(url):
 def _release_check(url):
     with _inflight_lock:
         _inflight.discard(url)
+
+
+# 2.9: how many check runs (a scheduled cycle or CHECK NOW) hold a copy of the
+# state, so an address change never lands in the middle of one.
+_runs = 0
+_runs_lock = threading.Lock()
+
+
+@contextmanager
+def check_run():
+    global _runs
+    with _runs_lock:
+        _runs += 1
+    try:
+        yield
+    finally:
+        with _runs_lock:
+            _runs -= 1
+
+
+@contextmanager
+def no_checks_running():
+    """Yields True and keeps new runs waiting, or False if one is under way."""
+    with _runs_lock:
+        yield _runs == 0
 
 
 # 1.2: keyword re-arm. The monitor loop holds its own copy of the state for a
@@ -387,9 +455,22 @@ def load_config():
     return copy.deepcopy(DEFAULT_CONFIG)
 
 
+def write_json(path, data):
+    """2.15: write to a side file, then swap it in, so nothing ever reads half a file."""
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, os.path.realpath(path))
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def save_config(cfg):
-    with open(CONFIG_FILE, "w") as f:
-        json.dump(cfg, f, indent=2)
+    write_json(CONFIG_FILE, cfg)
 
 
 def load_state():
@@ -400,8 +481,7 @@ def load_state():
 
 
 def save_state(state):
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f, indent=2)
+    write_json(STATE_FILE, state)
 
 
 def nickname_for(cfg, url):
@@ -468,7 +548,8 @@ def effective_cfg(cfg, url):
     # 1.2: more per-site-only keys. A global value for any of these would
     # reshape every other site's extraction.
     for k, empty in (("api_format", ""), ("block_fields", []),
-                     ("block_exclude_selectors", []), ("profile", "")):
+                     ("block_exclude_selectors", []), ("profile", ""),
+                     ("auto_cards", False), ("board", "")):
         if k not in site:
             merged[k] = empty
 
