@@ -104,7 +104,7 @@ def _move_rlive(old, new):
 
 def fold_stores(old, new):
     """Point deadlines, the live board and old buttons at the site old became part of."""
-    for fn in (_move_board, _move_deadlines, _move_rlive):
+    for fn in (_move_board, _move_deadlines, _move_rlive, move_site):
         _safe(fn, old, new)
     cfg = load_config()
     _alias_buttons(cfg, old, new)
@@ -190,7 +190,7 @@ def change_url(old, new):
         save_state(state)
         save_config(cfg)
 
-        for fn in (_move_board, _move_deadlines, _move_thread, _move_rlive):
+        for fn in (_move_board, _move_deadlines, _move_thread, _move_rlive, move_site):
             _safe(fn, old, new)
         for src, _ in paths:
             _safe(_remove, src)
@@ -216,4 +216,5 @@ from webmon.deadlines import _dl_load, _dl_lock, _dl_save, entry_key  # noqa: E4
 from webmon.discord_out import _dc_load_rt, _dc_lock, _dc_save_rt  # noqa: E402
 from webmon.discord_channels import sync_group_channels  # noqa: E402
 from webmon.race import _race_lock  # noqa: E402
+from webmon.clients import move_site  # noqa: E402
 from webmon.rlive import _rl_load, _rl_save  # noqa: E402

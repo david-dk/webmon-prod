@@ -168,7 +168,7 @@ def check_site(url, cfg, state, manual=False):
 def page_files(addr):
     """The saved copy of one address (screenshots belong to the site)."""
     base = os.path.join(SNAPSHOT_DIR, url_to_filename(addr))
-    return [base + ".html", base + ".txt"]
+    return [base + ".html", base + ".txt", base + ".posts.json"]
 
 
 def forget_page(addr):

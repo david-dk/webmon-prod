@@ -7,6 +7,7 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import threading
 import time
 from collections import deque
@@ -21,7 +22,7 @@ from pathlib import Path
 # Version lives IN the script so the number can never disagree with the code
 # that's actually running. Bump this when shipping a new build; version.txt is
 # no longer read.
-APP_VERSION = "2.14.1"
+APP_VERSION = "2.15.0"
 
 # 2.5.0: this file is webmon/core.py, so the app folder is one level up.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -48,6 +49,9 @@ DISCORD_STATE_FILE = os.path.expanduser(_env(
 # 2.8: who is on each live board (webmon/board.py)
 BOARD_FILE = os.path.expanduser(_env(
     "WEBMON_BOARDS", os.path.splitext(STATE_FILE)[0] + "_boards.json"))
+# 2.15: which client was found on which site (webmon/clients.py)
+CLIENTS_FILE = os.path.expanduser(_env(
+    "WEBMON_CLIENTS", os.path.splitext(STATE_FILE)[0] + "_clients.json"))
 APP_LABEL = "DKrypt webmon [DEV]" if IS_DEV else "DKrypt webmon"
 LOG_LINES = deque(maxlen=500)
 
@@ -78,7 +82,8 @@ DEFAULT_CONFIG = {
     # Matched case-insensitively against newly-added content on active sites.
     "keyword_alerts_enabled": False,
     "keyword_chat_id": "",
-    "keywords": [],
+    "keywords": [],                       # 2.15: the clients on the main page
+    "client_groups": {},                  # 2.15: {client in lower case: group name, "*" all, "*rl" all + ransomware.live}
     # 2.7.4: keep before/after copies of every alerting check in ~/webmon_debug
     # (see webmon/debuglog.py). Bundle with: python3 debug_bundle.py <site>
     "debug_capture": True,
@@ -111,6 +116,7 @@ DEFAULT_CONFIG = {
     "discord_group_channels": False,      # 1.8: ALSO post each alert to a bot-made channel per group
     "discord_channel_icons": True,        # 1.9: 🟢 active / ⏸ paused at the start of channel + thread names
     "discord_channel_down_icon": True,    # 1.9: 🔴 while a site is down (renames are rate-limited by Discord)
+    "discord_client_channel": True,       # 2.15: bot makes #client-watch, the Client Watch table as one live message
     "discord_deadline_channel": True,     # 1.9: bot makes #deadlines with a countdown board
     "discord_keyword_webhook_url": "",    # optional loud channel for keyword + seizure hits
     "discord_keyword_mention": "",        # role ID to ping, or "everyone" / "here"
@@ -449,9 +455,22 @@ def load_config():
     return copy.deepcopy(DEFAULT_CONFIG)
 
 
+def write_json(path, data):
+    """2.15: write to a side file, then swap it in, so nothing ever reads half a file."""
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, os.path.realpath(path))
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def save_config(cfg):
-    with open(CONFIG_FILE, "w") as f:
-        json.dump(cfg, f, indent=2)
+    write_json(CONFIG_FILE, cfg)
 
 
 def load_state():
@@ -462,8 +481,7 @@ def load_state():
 
 
 def save_state(state):
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f, indent=2)
+    write_json(STATE_FILE, state)
 
 
 def nickname_for(cfg, url):

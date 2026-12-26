@@ -67,6 +67,7 @@ and `.env` isn't tracked by git, so updates never touch them.
 | `discord_channels` | bot-made channels, "Set up Discord for me" |
 | `discord_bot` | the optional bot: slash commands and buttons |
 | `deadlines` | deadline tracking, reminders, #deadlines |
+| `clients` | Client Watch, watched posts, #client-watch |
 | `rlive` | ransomware.live lookups and feeds |
 | `brief` | the morning brief |
 | `race` | head start (webmon vs ransomware.live), claims log |
@@ -95,6 +96,7 @@ scenario (nothing is sent anywhere) and fails if any step errors.
 | `WEBMON_AUTOSTART` | `1` | Start monitoring when the service starts |
 | `WEBMON_DISCORD_STATE` | next to `WEBMON_STATE` | Discord thread IDs, status-board message, last digest |
 | `WEBMON_DEADLINES` | next to `WEBMON_STATE` | Tracked publication deadlines |
+| `WEBMON_CLIENTS` | next to `WEBMON_STATE` | Client Watch: who was found on which site |
 | `WEBMON_RLIVE_STATE` | next to `WEBMON_STATE` | ransomware.live keyword-watch bookkeeping |
 
 After editing: `sudo systemctl restart webmon`.
@@ -213,7 +215,7 @@ Three channels, independent by design.
 
 **Priority chat.** Two separate things reach it. A **keyword** match, when a
 watched name appears in new content on any site, which fires once per keyword
-per site. A fired keyword shows a **↺ RESET** button in Keyword Watch to
+per site. Click the client in Client Watch for a **↺ RESET ALERT** button to
 re-arm it; removing a keyword also clears its fired history. And a **priority site**, flagged with the button on its row, which
 fires on every change with no keyword involved and no fire-once. If both fire
 on one check, one combined alert is sent.

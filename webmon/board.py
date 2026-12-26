@@ -245,7 +245,7 @@ def _victims(cfg, name):
     kws = [k.strip().lower() for k in cfg.get("keywords", []) if k and k.strip()]
     for v in vs:
         text = " ".join(str(v.get(x) or "") for x in ("name", "domain", "extra")).lower()
-        v["hit"] = any(k in text for k in kws)
+        v["hit"] = bool(kw_hit(text, kws))
     return vs
 
 
@@ -459,7 +459,9 @@ def notify_moved(cfg, url, name, moved):
                     add_deadline(d["url"], d["block"], v["due"][0], added_by=d.get("added_by") or "webmon")
     if not cfg.get("discord_board_deadline_alerts", True):
         return
-    vs = sorted((v for v in _watched(cfg, name) if v["id"] in moved), key=_soonest)
+    mine = {v["id"] for v in _watched(cfg, name)}         # 2.15: and any post watched with ⏰
+    vs = sorted((v for v in _victims(cfg, name) if v["id"] in moved and v.get("due") and not v.get("removed")
+                 and (v["id"] in mine or _tracked(v))), key=_soonest)
     if not vs:
         return
     later = [v["due"][0] > moved[v["id"]] for v in vs]
@@ -791,7 +793,7 @@ from webmon.discord_out import (  # noqa: E402
     _site_thread, _trim, _utc_iso, dc_send, DC_SILENT, push_text,
 )
 from webmon.deadlines import add_deadline, DISCORD_API, list_deadlines  # noqa: E402
-from webmon.telegram import _tg_escape, send_telegram  # noqa: E402
+from webmon.telegram import _tg_escape, kw_hit, send_telegram  # noqa: E402
 from webmon.discord_channels import (  # noqa: E402
     _bot_can_manage, _bot_headers, _category, _guild_id, _perm_hint, _slug, dc_send_group_copy,
     GROUP_CATEGORY,

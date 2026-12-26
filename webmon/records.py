@@ -135,14 +135,17 @@ def _sig(t):
     return (t.name, " ".join(sorted(t.get("class") or [])))
 
 
-def extract_records(raw, cfg):
+def extract_records(raw, cfg, prep=None):
     """Group a page's blocks into victim records: [{"lines": [...], "blocks": [...]}].
 
     Sites with explicit blocks (profiles, block_selectors, API mode) already
     give one block per victim, so each block is a record split into its parts.
     Generic pages: each line's record is the highest REPEATED element above it
     (a card, row, list item) that holds 2-25 lines - that's how leak sites
-    lay out one victim per card."""
+    lay out one victim per card.
+
+    prep (2.15): called with the parsed page before timers are taken out of it;
+    each generic record then also carries its elements ("els")."""
     if not raw:
         return []
     cfg2 = cfg if cfg.get("api_url") else with_profile(cfg, raw)
@@ -154,6 +157,8 @@ def extract_records(raw, cfg):
     soup = BeautifulSoup(raw, "html.parser")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
+    if prep:
+        prep(soup)
     for sel in cfg2.get("ignore_selectors", []):
         for t in soup.select(sel):
             t.decompose()
@@ -227,6 +232,8 @@ def extract_records(raw, cfg):
             if len(sub) >= 2:
                 lines = sub
         out.append({"lines": lines, "blocks": texts, "sig": sigs[k]})
+        if prep:
+            out[-1]["els"] = [el for _, el in groups[k]]
     return out
 
 
@@ -547,7 +554,7 @@ def build_item_embeds(cfg, url, items, when_iso=None, history=None, enrich=None,
     for i, it in enumerate(items[:DC_MAX_CARDS]):
         emoji, label, color = ITEM_STYLE[it["type"]]
         text_l = " ".join(it.get("lines") or []).lower()
-        hit = any(k in text_l for k in kws)
+        hit = kw_hit(text_l, kws)
         rl = enrich.get(i) or []
         sector = next((str(_v(v, "activity")) for v in rl if _v(v, "activity")), "")
         cc = it.get("country") or next((str(_v(v, "country")).upper() for v in rl if _v(v, "country")), "")
@@ -638,6 +645,7 @@ from webmon.discord_out import (
 from webmon.deadlines import (
     _DT_DMY_RE, _DT_ISO_RE, _DT_MON_RE, clean_label, parse_deadline,
 )  # noqa: E402
+from webmon.telegram import kw_hit  # noqa: E402
 from webmon.rlive import (
     _DOMAIN_RE, _NOT_DOMAINS, _v, rl_victim_line,
 )  # noqa: E402

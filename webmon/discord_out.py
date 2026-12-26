@@ -65,8 +65,7 @@ def _dc_load_rt():
 
 
 def _dc_save_rt(rt):
-    with open(DISCORD_STATE_FILE, "w") as f:
-        json.dump(rt, f, indent=2)
+    write_json(DISCORD_STATE_FILE, rt)
 
 
 def _now_epoch():
@@ -398,7 +397,7 @@ def build_change_embeds(cfg, url, diff, when_iso=None, history=None, image_ref=N
     cards, card_budget = [], 3000
     if cfg.get("discord_victim_cards", True) and added:
         for b in added[:DC_MAX_CARDS]:
-            hit = any(k in b.lower() for k in kws)
+            hit = kw_hit(b, kws)
             desc = ("🚨 " if hit else "🆕 ") + "**" + _md(_trim(b, 280)) + "**"
             found = (enrich or {}).get(b) or []
             if found:
@@ -1132,13 +1131,13 @@ def _bot_send(cfg, hook, payload, files, thread_key, thread_name, components, fo
 from webmon.core import (
     _in_background, _safe, add_log, DC_AMBER, DC_BLUE, DC_GREEN, DC_GREY, DC_POLICE,
     DC_RED, DISCORD_STATE_FILE, load_config, load_state, nickname_for, read_version,
-    url_to_filename,
+    url_to_filename, write_json,
 )  # noqa: E402
 from webmon.engine import (
     has_screenshot, screenshot_path,
 )  # noqa: E402
 from webmon.telegram import (
-    _tg_escape, notify_ha_webhook, send_telegram,
+    _tg_escape, kw_hit, notify_ha_webhook, send_telegram,
 )  # noqa: E402
 from webmon.deadlines import (
     DISCORD_API, register_entries,

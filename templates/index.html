@@ -258,23 +258,36 @@ body::after {
 .saved-pill.ok { background: var(--green-dim); color: var(--green); border: 1px solid var(--green); }
 .saved-pill.bad { background: var(--red-dim); color: var(--red); border: 1px solid var(--red); }
 .saved-pill.busy { background: var(--bg3); color: var(--text-dim); border: 1px solid var(--border); }
-/* 1.7: deadlines */
-.dl-item { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--border); }
-.dl-item:last-child { border-bottom: none; }
-.dl-left { font-size: 15px; font-weight: 700; color: var(--yellow); min-width: 128px; font-variant-numeric: tabular-nums; }
-.dl-item.soon .dl-left { color: var(--red); }
-.dl-item.done { opacity: .5; }
-.dl-item.done .dl-left { color: var(--text-dim); }
-.dl-info { flex: 1; min-width: 0; }
-.dl-victim { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dl-meta { font-size: 10px; color: var(--text-dim); letter-spacing: 1px; margin-top: 3px; }
-.dl-empty { font-size: 11px; color: var(--text-dim); padding: 12px 0; letter-spacing: .5px; }
-.diff-line.diff-add { display: flex; gap: 8px; align-items: flex-start; }
-.diff-line .dl-txt { flex: 1; }
+/* 2.15: Client Watch (replaces the Deadlines card) */
 .track-btn { background: none; border: 1px solid #ffaa0066; color: var(--yellow); border-radius: 3px; cursor: pointer;
     font-size: 12px; padding: 1px 6px; line-height: 1.5; flex-shrink: 0; opacity: .55; }
 .track-btn:hover { opacity: 1; background: var(--yellow-dim); }
 .track-btn.on { opacity: 1; background: var(--yellow); color: var(--bg); border-color: var(--yellow); }
+.diff-line.diff-add { display: flex; gap: 8px; align-items: flex-start; }
+.diff-line .dl-txt { flex: 1; }
+.dl-empty { font-size: 11px; color: var(--text-dim); padding: 12px 0; letter-spacing: .5px; }
+.cw { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.cw th { font-size: 10px; font-weight: 600; letter-spacing: 2px; text-transform: uppercase; color: #9090a8; text-align: left; padding: 12px 18px; }
+.cw td { padding: 9px 18px; border-top: 1px solid var(--border); font-size: 13px; vertical-align: middle; }
+.cw tbody tr:hover { background: #161621; }
+.cw th:nth-child(1) { width: 34%; } .cw th:nth-child(2) { width: 31%; } .cw th:nth-child(3) { width: 23%; } .cw th:nth-child(4) { width: 12%; }
+.cw .form-select { height: 40px; padding: 0 10px; }
+.cw-add .btn, .cw-add .form-input, .cw-add .form-select { height: 40px; }
+.cw-name { background: none; border: 0; padding: 6px 0; font: inherit; font-size: 14px; font-weight: 600; color: var(--text);
+    cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; }
+.cw-name:hover { color: var(--green); }
+.cw-sub { font-size: 11px; color: #9090a8; margin-top: 3px; overflow-wrap: anywhere; line-height: 1.5; }
+.cw-left { font-size: 15px; font-weight: 700; color: var(--yellow); font-variant-numeric: tabular-nums; }
+.cw-left.soon { color: var(--red); }
+.cw-pub { display: inline-block; padding: 5px 9px; border: 1px solid var(--red); border-radius: 4px; background: var(--red-dim); color: #ff7a9a; font-weight: 700; }
+.cw-posted { color: var(--yellow); font-weight: 600; }
+.cw-dim { color: #9090a8; }
+.cw-acts { display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
+.cw-x { width: 32px; height: 32px; background: none; border: 0; color: #9090a8; font-size: 15px; cursor: pointer; }
+.cw-x:hover { color: var(--red); }
+.cw button:focus-visible, .cw select:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.pick { display: flex; gap: 12px; align-items: center; padding: 10px 2px; border-bottom: 1px solid var(--border); }
+.pick-info { flex: 1; min-width: 0; }
 /* 1.6.1: settings popup */
 .btn-gear { font-size: 16px; padding: 7px 13px; letter-spacing: 0; }
 .settings-modal { height: 88vh; }
@@ -366,12 +379,6 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
     .header { flex-direction: column; gap: 16px; }
 }
 
-#kwList { display:flex !important; flex-wrap:wrap; gap:6px; list-style:none; padding:0; }
-#kwList .empty-state { width:100%; }
-.kw-chip { display:inline-flex; align-items:center; gap:4px; padding:3px 4px 3px 10px; border:1px solid var(--border); border-radius:999px; font-size:12px; color:var(--red); line-height:1.4; }
-.kw-chip.fired { border-color:var(--red); background:rgba(255,60,60,0.12); }
-.kw-chip .kw-x { background:none; border:none; color:var(--text-dim); cursor:pointer; font-size:11px; padding:0 4px; }
-.kw-chip .kw-x:hover { color:var(--red); }
 
 /* Phones: tighter spacing, bigger tap targets, full-screen site detail */
 @media (max-width: 640px) {
@@ -393,8 +400,14 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
     .url-actions { width: 100%; justify-content: flex-end; }
     .url-actions .btn { height: 40px; width: 40px; }
     .uptime { width: 100%; }
-    .dl-item { flex-wrap: wrap; }
-    .dl-left { min-width: 0; width: 100%; }
+    .cw thead { display: none; }
+    .cw, .cw tbody, .cw tr, .cw td { display: block; width: 100%; }
+    .cw tr { position: relative; padding: 10px 14px; border-top: 1px solid var(--border); }
+    .cw td { border: 0; padding: 4px 0; }
+    .cw td:first-child { padding-right: 84px; }
+    .cw td:last-child { position: absolute; top: 10px; right: 8px; width: auto; }
+    .cw-add { flex-wrap: wrap; }
+    .cw-add .form-group { flex: 1 1 100% !important; }
     .btn-check .btn-lbl { display: none; }
     .controls .btn { padding: 8px 12px; }
     .btn-gear { font-size: 13px; padding: 8px 12px; }
@@ -446,6 +459,26 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
     </div>
 
     <div class="grid">
+        <!-- Client Watch (2.15) -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <span class="card-title">› 👥 Client Watch</span>
+                <span class="card-title" id="cwCount" style="color:var(--yellow);letter-spacing:1px;text-transform:none;"></span>
+            </div>
+            <div class="card-body" style="padding:16px 18px;">
+                <div class="form-row cw-add">
+                    <div class="form-group" style="flex:2;"><input type="text" id="cwName" class="form-input" maxlength="80" aria-label="Client name" placeholder="client name, e.g. acme*medical"></div>
+                    <div class="form-group" style="flex:1.3;"><select id="cwScope" class="form-select" aria-label="Group for the new client"></select></div>
+                    <button class="btn btn-green btn-sm" onclick="cwAdd()">+ ADD</button>
+                    <button class="btn btn-yellow btn-sm" onclick="openPicker()" title="Pick any listed post, or paste its link. The time left is read from the site">⏰ WATCH A POST</button>
+                </div>
+            </div>
+            <table class="cw">
+                <thead><tr><th scope="col">Client</th><th scope="col">Group</th><th scope="col">Status</th><th scope="col"></th></tr></thead>
+                <tbody id="cwBody"><tr><td colspan="4" class="cw-dim">Loading…</td></tr></tbody>
+            </table>
+        </div>
+
         <!-- Screenshot Gallery Card -->
         <div class="card grid-full">
             <div class="card-header">
@@ -467,17 +500,6 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
         </div>
 
         <!-- URLs Card -->
-        <!-- Deadlines (1.7) -->
-        <div class="card grid-full" id="deadlinesCard">
-            <div class="card-header">
-                <span class="card-title">› ⏰ Deadlines</span>
-                <span class="card-title" id="dlCount" style="color:var(--yellow);"></span>
-            </div>
-            <div class="card-body" style="padding:6px 18px;">
-                <ul class="url-list" id="dlList"></ul>
-            </div>
-        </div>
-
         <div class="card grid-full">
             <div class="card-header">
                 <span class="card-title">› Monitored Sites <span style="color:var(--text-dim);font-size:10px;letter-spacing:1px;text-transform:none;">drag ⋮⋮ to reorder</span></span>
@@ -607,7 +629,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
         <!-- Keyword Watch Card -->
         <div class="card">
             <div class="card-header">
-                <span class="card-title" style="cursor:help;" title="Keyword matches are always priority alerts: sent to the keyword channel and to Home Assistant, once per keyword per site.">› 🚨 Keyword Watch <span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid var(--text-dim);border-radius:50%;font-size:9px;letter-spacing:0;margin-left:6px;">i</span></span>
+                <span class="card-title" style="cursor:help;" title="Keyword matches are always priority alerts: sent to the keyword channel and to Home Assistant, once per client per site.">› 🚨 Keyword alerts <span style="display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border:1px solid var(--text-dim);border-radius:50%;font-size:9px;letter-spacing:0;margin-left:6px;">i</span></span>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                     <input type="checkbox" id="kwEnabled" onchange="updateKeywordCfg()">
                     <span class="card-title" style="color:var(--red);">Enabled</span>
@@ -618,15 +640,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                     <label class="form-label">Keyword Chat ID (don't mute this one)</label>
                     <input type="text" id="kwChatId" class="form-input" placeholder="-1001234567890" onchange="updateKeywordCfg()">
                 </div>
-                <div class="form-row" style="margin-bottom:16px;">
-                    <div class="form-group">
-                        <input type="text" id="newKeyword" class="form-input" placeholder="company name or domain (case-insensitive)">
-                    </div>
-                    <button class="btn btn-red btn-sm" onclick="addKeyword()">+ ADD</button>
-                </div>
-                <ul class="url-list" id="kwList">
-                    <li class="empty-state"><div class="icon">🔍</div>No keywords watched</li>
-                </ul>
+                <div class="card-note">Your clients are now on the main page, under Client Watch. Every match still alerts here, on every site, once per client per site.</div>
                 <div id="prioSummary" style="font-size:11px;color:var(--text-dim);letter-spacing:1px;margin-top:14px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:4px;"></div>
                 <button class="btn btn-yellow btn-sm" onclick="testKeywordChat()" style="width:100%;margin-top:14px;">⚡ TEST KEYWORD CHANNEL</button>
             </div>
@@ -698,6 +712,11 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
                             <input type="checkbox" data-cfg="discord_deadline_channel">
                             <div><div class="toggle-title">Bot makes #deadlines</div>
                             <div class="toggle-hint">Reminders plus a pinned countdown board, edited as deadlines change. Pinning needs Manage Messages.</div></div>
+                        </label>
+                        <label class="toggle" style="margin-top:8px;padding:8px 10px;">
+                            <input type="checkbox" data-cfg="discord_client_channel">
+                            <div><div class="toggle-title">Bot makes #client-watch</div>
+                            <div class="toggle-hint">The Client Watch table as one live message: client, group and status.</div></div>
                         </label>
                     </div>
                     <div class="form-group">
@@ -1062,7 +1081,6 @@ async function loadConfig() {
     renderUrls();
     loadRlLinks();
     renderGallery();
-    renderKeywords();
     renderPrioritySummary();
     populateSettings();
     updateTabDots();
@@ -1278,39 +1296,6 @@ async function updateTelegram() {
 
 // ─── Keyword Watch ───
 
-function renderKeywords() {
-    const list = document.getElementById('kwList');
-    const kws = CFG.keywords || [];
-    if (!kws.length) {
-        list.innerHTML = '<li class="empty-state"><div class="icon">🔍</div>No keywords watched</li>';
-        return;
-    }
-    list.innerHTML = kws.map((k, i) => {
-        // Show which sites have already fired for this keyword.
-        const firedOn = Object.entries(STATE || {})
-            .filter(([u, s]) => (s.keywords_fired || [])
-                .some(f => f.toLowerCase() === k.toLowerCase()))
-            .map(([u]) => nick(u) || u);
-        const badge = firedOn.length
-            ? `<span class="url-status changed" title="Already alerted. It won't alert again on these sites until reset.">fired: ${escHtml(firedOn.join(', '))}</span>`
-            : '<span class="url-status ok">watching</span>';
-        const resetBtn = firedOn.length
-            ? `<button class="btn btn-yellow btn-sm" onclick="resetKeyword(${i})" title="Clear the fired flag so this keyword can alert again">↺ RESET</button>`
-            : '';
-        return `
-            <li class="url-item">
-                <div class="url-info">
-                    <div class="url-text" style="color:var(--red);">${escHtml(k)}</div>
-                    <div class="url-meta">${badge}</div>
-                </div>
-                <div style="display:flex;gap:6px;">
-                    ${resetBtn}
-                    <button class="btn btn-red btn-sm" onclick="removeKeyword(${i})">✕</button>
-                </div>
-            </li>`;
-    }).join('');
-}
-
 // Two independent things alert to the keyword channel: keyword hits (any site)
 // and priority sites (every change). This line makes the second one visible
 // here, so this card shows everything that can reach that chat.
@@ -1324,40 +1309,6 @@ function renderPrioritySummary() {
     }
     const names = prio.map(u => escHtml(nick(u) || u)).join(', ');
     el.innerHTML = 'Also alerting to this channel, <span style="color:var(--red);">on every change</span>: <b style="color:var(--purple);">' + names + '</b>';
-}
-
-async function addKeyword() {
-    const input = document.getElementById('newKeyword');
-    const kw = input.value.trim();
-    if (!kw) return;
-    const kws = (CFG.keywords || []).slice();
-    if (kws.some(k => k.toLowerCase() === kw.toLowerCase())) {
-        toast('Keyword already watched', 'error');
-        return;
-    }
-    kws.push(kw);
-    await api('/api/config', 'POST', { keywords: kws });
-    input.value = '';
-    toast('Keyword added: ' + kw);
-    loadConfig();
-}
-
-async function resetKeyword(index) {
-    const kw = (CFG.keywords || [])[index];
-    if (!kw) return;
-    const data = await api('/api/keyword/reset', 'POST', { keyword: kw });
-    if (data.ok) toast('Re-armed: ' + kw + '. It will alert again on the next match.');
-    loadConfig();
-}
-
-async function removeKeyword(index) {
-    const kws = (CFG.keywords || []).slice();
-    const removed = kws.splice(index, 1);
-    // 1.2: clear its fired history too, so re-adding it later starts fresh.
-    if (removed[0]) await api('/api/keyword/reset', 'POST', { keyword: removed[0] });
-    await api('/api/config', 'POST', { keywords: kws });
-    toast('Keyword removed: ' + (removed[0] || ''));
-    loadConfig();
 }
 
 async function updateKeywordCfg() {
@@ -1880,65 +1831,184 @@ function rlEstimate() {
 let DEADLINES = [];
 let TRACK_BLOCKS = [];
 function isTracked(url, block) { return DEADLINES.some(d => !d.done && d.url === url && d.block === block); }
-function fmtLeft(secs) {
-    if (secs <= 0) return 'PASSED';
-    const d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600),
-          m = Math.floor(secs % 3600 / 60), s = Math.floor(secs % 60);
-    return (d ? d + 'd ' : '') + String(h).padStart(2, '0') + 'h ' + String(m).padStart(2, '0') + 'm ' + String(s).padStart(2, '0') + 's';
-}
-function renderDeadlines() {
-    const list = document.getElementById('dlList');
-    const active = DEADLINES.filter(d => !d.done);
-    document.getElementById('dlCount').textContent = active.length ? active.length + ' tracked' : '';
-    if (!DEADLINES.length) {
-        list.innerHTML = '<li class="dl-empty">Nothing tracked. Open a site and click ⏰ next to a new entry to get reminders at 24h, 1h and when its deadline passes.</li>';
-        return;
-    }
-    const now = Date.now() / 1000;
-    list.innerHTML = DEADLINES.map(d => {
-        const left = d.due - now;
-        const cls = d.done ? 'done' : (left < 3600 ? 'soon' : '');
-        const when = new Date(d.due * 1000).toLocaleString();
-        return `<li class="dl-item ${cls}">
-            <span class="dl-left" data-due="${d.due}">${fmtLeft(left)}</span>
-            <div class="dl-info"><div class="dl-victim" title="${escHtml(d.victim)}">${escHtml(d.victim)}</div>
-                <div class="dl-meta">${escHtml(d.site)} · ${escHtml(when)} · by ${escHtml(d.added_by)}</div></div>
-            <button class="btn btn-red btn-sm" onclick="untrack('${encodeURIComponent(d.id)}')" title="Stop tracking">✕</button>
-        </li>`;
-    }).join('');
-}
-function tickDeadlines() {
-    const now = Date.now() / 1000;
-    document.querySelectorAll('.dl-left[data-due]').forEach(el => {
-        const left = +el.dataset.due - now;
-        el.textContent = fmtLeft(left);
-        el.closest('.dl-item').classList.toggle('soon', left > 0 && left < 3600);
-    });
-}
 async function loadDeadlines() {
-    try { DEADLINES = (await api('/api/deadlines')).deadlines || []; renderDeadlines(); } catch (e) {}
+    try { DEADLINES = (await api('/api/deadlines')).deadlines || []; } catch (e) {}
+}
+// Watch a post. send(due) asks the server; without a due it reads the timer from the site.
+async function watchPost(send, btn) {
+    const label = btn && btn.textContent;
+    if (btn) { btn.disabled = true; btn.textContent = '…'; }
+    toast('Reading the timer from the site…');
+    try {
+        let data = await send(null);
+        if (data.need_date) {
+            const due = prompt("Couldn't find a timer on the site for this post.\nEnter it (UTC), e.g. 2026-12-05 03:55 or 2d 4h:");
+            if (!due) return false;
+            data = await send(due, data);
+        }
+        if (!data.ok) { toast(data.error || 'Could not watch that', 'error'); return false; }
+        toast('⏰ Watching. Publishes ' + new Date(data.deadline.due * 1000).toLocaleString());
+        loadDeadlines(); loadClients(true);
+        return true;
+    } catch (e) { toast('Could not watch that', 'error'); return false; }
+    finally { if (btn) { btn.disabled = false; btn.textContent = label; } }
 }
 async function trackEntry(id, btn) {
     const t = TRACK_BLOCKS[id];
     if (!t) return;
     const existing = DEADLINES.find(d => !d.done && d.url === t.url && d.block === t.block);
-    if (existing) { await untrack(encodeURIComponent(existing.id)); btn.classList.remove('on'); return; }
-    let data = await api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen });
-    if (data.need_date) {
-        const due = prompt("Couldn't find a deadline in this entry.\nEnter it (UTC), e.g. 2026-12-05 03:55 or 2d 4h:");
-        if (!due) return;
-        data = await api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen, due });
-    }
-    if (data.ok) {
-        btn.classList.add('on');
-        toast('⏰ Tracking: ' + new Date(data.deadline.due * 1000).toLocaleString());
-        loadDeadlines();
-    } else toast(data.error || 'Could not track that', 'error');
+    if (existing) { await untrack(existing.id); btn.classList.remove('on'); return; }
+    if (await watchPost(due => api('/api/deadlines', 'POST', { url: t.url, block: t.block, seen: t.seen, due }), btn)) btn.classList.add('on');
 }
-async function untrack(encId) {
-    await api('/api/deadlines', 'DELETE', { id: decodeURIComponent(encId) });
-    toast('Stopped tracking');
-    loadDeadlines();
+async function untrack(id) {
+    await api('/api/deadlines', 'DELETE', { id });
+    toast('Stopped watching');
+    loadDeadlines(); loadClients(true);
+}
+
+// ─── Client Watch (2.15) ───
+let CW = { rows: [], groups: [] };
+function fmtLeft(secs) {
+    if (secs <= 0) return 'Timer ended';
+    const d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600), m = Math.floor(secs % 3600 / 60);
+    if (d) return d + 'd ' + h + 'h left';
+    return h ? h + 'h ' + m + 'm left' : (m ? m + 'm left' : 'Under 1m left');
+}
+function escAttr(s) { return escHtml(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function cwOptions(sel) {
+    const opts = [['*', 'All groups I monitor'], ['*rl', 'All groups + ransomware.live']].concat(CW.groups.map(g => [g, g]));
+    if (sel && !opts.some(o => o[0] === sel)) opts.push([sel, sel + ' (not monitored)']);
+    return opts.map(([v, t]) => `<option value="${escAttr(v)}" ${v === sel ? 'selected' : ''}>${escHtml(t)}</option>`).join('');
+}
+function cwStatus(r) {
+    if (r.status === 'left') return `<div class="cw-left" data-due="${r.due}" title="${escAttr(new Date(r.due * 1000).toLocaleString())}">${fmtLeft(r.due - Date.now() / 1000)}</div>`;
+    if (r.status === 'published') return '<div class="cw-pub">Data published</div>';
+    if (r.status === 'ended') return `<div class="cw-posted" title="${r.due ? escAttr('Ended ' + new Date(r.due * 1000).toLocaleString()) : ''}">Timer ended</div>`;
+    return { posted: '<div class="cw-posted">Posted</div>', removed: '<div class="cw-dim">Removed</div>',
+             blind: '<div style="color:var(--yellow);">Can\'t check</div>', none: '<div class="cw-dim">Not posted</div>' }[r.status];
+}
+function renderClients() {
+    const n = CW.rows.filter(r => r.status === 'left').length;
+    document.getElementById('cwCount').textContent = CW.alerts === false ? 'Keyword alerts are off (⚙ › Keywords)' : (n ? n + ' counting down' : '');
+    const add = document.getElementById('cwScope'), keep = add.value;
+    add.innerHTML = cwOptions(keep || '*');
+    const body = document.getElementById('cwBody');
+    if (!CW.rows.length) { body.innerHTML = '<tr><td colspan="4" class="cw-dim">No clients yet. Add a name above.</td></tr>'; return; }
+    body.innerHTML = CW.rows.map((r, i) => {
+        const wide = r.scope === '*' || r.scope === '*rl';
+        const sub = [r.name && r.post && r.post.toLowerCase() !== r.name.toLowerCase() ? 'listed as ' + r.post : '', r.note].filter(Boolean).join(' · ');
+        return `<tr>
+            <td>${r.name ? `<button class="cw-name" data-act="open" data-i="${i}" title="Show details">${escHtml(r.name)}</button>` : `<div style="font-size:14px;color:#b4b4c6;overflow-wrap:anywhere;">${escHtml(r.post)}</div>`}
+                ${r.name ? (sub ? `<div class="cw-sub">${escHtml(sub)}</div>` : '') : '<div class="cw-sub">watched post, no client</div>'}</td>
+            <td>${r.name ? `<select class="form-select" data-i="${i}" aria-label="${escAttr('Group for ' + r.name)}">${cwOptions(r.scope)}</select>${wide && r.group ? `<div class="cw-sub">found on ${escHtml(r.group)}</div>` : ''}` : escHtml(r.group)}</td>
+            <td>${cwStatus(r)}</td>
+            <td><div class="cw-acts">${r.name && r.block && r.status !== 'removed' && (r.watching || r.status !== 'published') ? `<button class="track-btn ${r.watching ? 'on' : ''}" data-act="watch" data-i="${i}" aria-pressed="${!!r.watching}" title="${r.watching ? 'Watching this post (click to stop)' : 'Watch this post: reminders, timer changes and extra checks near the end'}">⏰</button>` : ''}
+                <button class="cw-x" data-act="remove" data-i="${i}" aria-label="${escAttr((r.name ? 'Remove ' : 'Stop watching ') + (r.name || r.post))}">✕</button></div></td>
+        </tr>`;
+    }).join('');
+}
+async function loadClients(force) {
+    const at = document.activeElement;
+    if (!force && at && at.closest && at.closest('.cw, .cw-add select')) return;   // don't redraw a menu that's open
+    try { CW = await api('/api/clients'); renderClients(); } catch (e) {}
+}
+function tickClients() {
+    document.querySelectorAll('.cw-left[data-due]').forEach(el => {
+        const left = +el.dataset.due - Date.now() / 1000;
+        el.textContent = fmtLeft(left);
+        el.classList.toggle('soon', left < 3600);
+    });
+}
+async function cwAdd() {
+    const el = document.getElementById('cwName'), name = el.value.trim();
+    if (!name) return;
+    const d = await api('/api/clients', 'POST', { name, scope: document.getElementById('cwScope').value, add: true });
+    if (!d.ok) { toast(d.error || 'Could not add that', 'error'); return; }
+    el.value = '';
+    toast('Client added: ' + name);
+    loadClients(true);
+}
+document.getElementById('cwBody').addEventListener('change', async e => {
+    const r = e.target.tagName === 'SELECT' && CW.rows[+e.target.dataset.i];
+    if (!r) return;
+    const d = await api('/api/clients', 'POST', { name: r.name, scope: e.target.value });
+    toast(d.ok ? 'Group saved' : (d.error || 'Not saved'), d.ok ? 'success' : 'error');
+    e.target.blur();
+    loadClients(true);
+    if (e.target.value === '*rl') setTimeout(() => loadClients(), 6000);   // after the ransomware.live search
+});
+document.getElementById('cwBody').addEventListener('click', async e => {
+    const b = e.target.closest('button[data-act]'), r = b && CW.rows[+b.dataset.i];
+    if (!r) return;
+    if (b.dataset.act === 'open') openClient(r);
+    else if (b.dataset.act === 'watch') {
+        if (r.watching) await untrack(r.watching);
+        else await watchPost(due => api('/api/deadlines', 'POST', { url: r.url, block: r.block, due }), b);
+    } else if (!r.name) await untrack(r.watching);
+    else if (confirm('Remove ' + r.name + ' from Client Watch?\nKeyword alerts for this name stop too.')) {
+        await api('/api/clients', 'DELETE', { name: r.name });
+        toast('Client removed: ' + r.name);
+        b.blur(); loadClients(true);
+    }
+});
+async function openClient(r) {
+    openRlModal(r.name.toUpperCase(), '<div class="empty-state">Loading…</div>');
+    const d = await api('/api/clients/detail?name=' + encodeURIComponent(r.name));
+    const fired = Object.entries(STATE || {}).filter(([u, s]) => (s.keywords_fired || []).some(f => f.toLowerCase() === r.name.toLowerCase())).map(([u]) => nick(u) || u);
+    let html = d.posts.map((p, i) => `<div style="padding:12px 0;border-bottom:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap;"><div><b>${escHtml(p.name)}</b><div class="cw-sub">${escHtml(p.group)} · ${escHtml(p.site)}</div></div>${cwStatus(p)}</div>
+        <div style="font-size:12px;line-height:1.7;margin:10px 0;overflow-wrap:anywhere;">${escHtml(p.text)}</div>
+        ${p.events.map(([t, x]) => `<div class="cw-sub">${escHtml(new Date(t * 1000).toLocaleString())} · ${escHtml(x)}</div>`).join('')}
+        ${p.more ? `<div class="cw-sub">${p.more} more post${p.more > 1 ? 's' : ''} on this site also match</div>` : ''}
+        <button class="btn btn-blue btn-sm" style="margin-top:10px;" data-check="${i}">⟳ CHECK NOW</button></div>`).join('')
+        || '<div class="dl-empty">Not on any page you monitor.</div>';
+    if (d.rl) html += `<div style="padding:12px 0;"><b>ransomware.live</b><div class="cw-sub">${escHtml(d.rl.n)} · ${escHtml(d.rl.g)}${d.rl.d ? ' · ' + escHtml(new Date(d.rl.d * 1000).toLocaleDateString()) : ''}</div></div>`;
+    if (fired.length) html += `<div style="padding:12px 0;"><div class="cw-sub">Already alerted on: ${escHtml(fired.join(', '))}</div>
+        <button class="btn btn-yellow btn-sm" style="margin-top:10px;" id="cwRearm" title="Let this name alert again on those sites">↺ RESET ALERT</button></div>`;
+    const body = document.getElementById('modalBody');
+    body.innerHTML = html;
+    body.querySelectorAll('[data-check]').forEach(b => b.onclick = async () => {
+        const x = await api('/api/clients/check', 'POST', { urls: [d.posts[+b.dataset.check].url] });
+        toast(x.ok ? 'Checking now' : x.error, x.ok ? 'success' : 'error');
+    });
+    const re = document.getElementById('cwRearm');
+    if (re) re.onclick = async () => { await api('/api/keyword/reset', 'POST', { keyword: r.name }); toast(r.name + ' can alert again'); re.remove(); };
+}
+// Pick any post that's listed now, or paste its link
+let PICKS = [], pickTimer = null;
+function openPicker() {
+    openRlModal('WATCH A POST', `
+        <div class="form-group"><input type="text" id="pickQ" class="form-input" aria-label="Search posts or paste a link" placeholder="search posts by name, or paste a post's link"></div>
+        <div class="form-hint" style="margin-bottom:10px;">The time left is read from the site. Links must be on a site you monitor.</div>
+        <div id="pickList"></div>`);
+    const q = document.getElementById('pickQ');
+    q.oninput = () => { clearTimeout(pickTimer); pickTimer = setTimeout(pickLoad, 300); };
+    q.focus();
+    pickLoad();
+}
+async function pickLoad() {
+    const q = document.getElementById('pickQ'), list = document.getElementById('pickList');
+    if (!q || !list) return;
+    const v = q.value.trim();
+    if (/^https?:\/\//i.test(v)) {
+        list.innerHTML = '<button class="btn btn-yellow btn-sm" id="pickLink">⏰ WATCH THIS LINK</button>';
+        document.getElementById('pickLink').onclick = async e => {
+            if (await watchPost(due => api('/api/watch_link', 'POST', { link: v, due }), e.target)) closeModal();
+        };
+        return;
+    }
+    const d = await api('/api/posts?q=' + encodeURIComponent(v));
+    if (q.value.trim() !== v) return;
+    PICKS = d.posts || [];
+    const st = p => p.pub ? '<span style="color:#ff7a9a;">published</span>' : (p.due ? (p.due > Date.now() / 1000 ? fmtLeft(p.due - Date.now() / 1000) : 'timer ended') : 'time not on the list page');
+    list.innerHTML = PICKS.map((p, i) => `<div class="pick"><div class="pick-info"><div style="font-size:13px;overflow-wrap:anywhere;">${escHtml(p.name)}</div><div class="cw-sub">${escHtml(p.site)} · ${st(p)}</div></div>
+        ${p.pub ? '' : `<button class="btn btn-yellow btn-sm" data-pick="${i}">⏰ WATCH</button>`}</div>`).join('')
+        + (d.total > PICKS.length ? `<div class="cw-sub" style="padding:10px 0;">Showing ${PICKS.length} of ${d.total}. Search to narrow it down.</div>` : '')
+        || '<div class="dl-empty">No posts found. They appear after a site\'s next check.</div>';
+    list.querySelectorAll('[data-pick]').forEach(b => b.onclick = async () => {
+        const p = PICKS[+b.dataset.pick];
+        if (await watchPost(due => api('/api/deadlines', 'POST', { url: p.url, block: p.block, due }), b)) closeModal();
+    });
 }
 
 // ─── Settings popup (1.6.1) ───
@@ -1992,7 +2062,7 @@ function clearLog() {
 
 document.getElementById('newUrl').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
 document.getElementById('newNick').addEventListener('keypress', e => { if (e.key === 'Enter') addUrl(); });
-document.getElementById('newKeyword').addEventListener('keypress', e => { if (e.key === 'Enter') addKeyword(); });
+document.getElementById('cwName').addEventListener('keypress', e => { if (e.key === 'Enter') cwAdd(); });
 document.getElementById('newRlKw').addEventListener('keypress', e => { if (e.key === 'Enter') addRlKw(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeSettings(); } });
 
@@ -2010,20 +2080,6 @@ async function startTor() {
     checkTor();
 }
 
-
-// Compact keyword chips (replaces the one-per-row list)
-function renderKeywords() {
-    const list = document.getElementById('kwList');
-    const kws = CFG.keywords || [];
-    if (!kws.length) { list.innerHTML = '<li class="empty-state">No keywords watched</li>'; return; }
-    list.innerHTML = kws.map((k, i) => {
-        const firedOn = Object.entries(STATE || {})
-            .filter(([u, s]) => (s.keywords_fired || []).some(f => f.toLowerCase() === k.toLowerCase()))
-            .map(([u]) => nick(u) || u);
-        const tip = firedOn.length ? 'Already alerted on: ' + firedOn.join(', ') : 'Watching';
-        return `<li class="kw-chip${firedOn.length ? ' fired' : ''}" title="${escHtml(tip)}">${escHtml(k)}${firedOn.length ? ' ●' : ''}<button class="kw-x" onclick="removeKeyword(${i})" title="Remove">✕</button></li>`;
-    }).join('');
-}
 
 // ─── In-app update (1.5.2) ───
 async function checkUpdate(force) {
@@ -2090,7 +2146,9 @@ async function applyUpdate() {
 bindSettings();
 loadDeadlines();
 setInterval(loadDeadlines, 30000);
-setInterval(tickDeadlines, 1000);
+loadClients();
+setInterval(loadClients, 15000);
+setInterval(tickClients, 1000);
 if (location.hash === '#settings') openSettings();
 // Tab dots follow the older (non data-cfg) on/off boxes straight away too
 [['tgEnabled', 'telegram_enabled'], ['kwEnabled', 'keyword_alerts_enabled'], ['haEnabled', 'ha_webhook_enabled']]

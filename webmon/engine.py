@@ -1077,7 +1077,9 @@ def compute_change(old_blocks, new_blocks):
 
 def _around(text, needle, size=600):
     """The part of a long block that holds the matched word."""
-    i = text.lower().find(needle.strip().lower())
+    rx = kw_regex(needle)
+    m = rx.search(text) if rx else None
+    i = m.start() if m else -1
     if len(text) <= size or i < size - 100:
         return _clip(text)
     start = max(0, i - size // 2)
@@ -1225,6 +1227,7 @@ def process_url(url, cfg, state, manual=False, addr=None):
         return "error"
     if scfg.get("board"):
         _board_pages[url] = (html, scfg)       # 2.8: _check_one notes it if the check ends well
+    _seen_pages[url] = (html, scfg, addr)      # 2.15: the same, for Client Watch and watched posts
 
     # 1.2: extraction format changed since the stored baseline (API mode
     # switched on, a layout profile recognised, new selectors). Diffing across
@@ -1478,6 +1481,7 @@ def process_url(url, cfg, state, manual=False, addr=None):
 
 
 MIRROR_WINDOW_HOURS = 72
+_seen_pages = {}       # 2.15: url -> (html, site cfg, address), for Client Watch and watched posts
 _board_pages = {}      # 2.8: url -> (html, site cfg) of the check in progress, for the live board
 
 
@@ -1538,11 +1542,15 @@ def _check_one(url, cfg, state, manual=False):
             return "busy"
         try:
             _board_pages.pop(url, None)
+            _seen_pages.pop(url, None)
             result = check_site(url, cfg, state, manual=manual)
             record_check(state, url, result != "error")
             page = _board_pages.pop(url, None)
             if page and result in ("ok", "baseline"):     # "changed" noted it before alerting
                 _safe(board_note, cfg, url, page[0], page[1], None, state, result == "baseline")
+            seen = _seen_pages.pop(url, None)
+            if seen and result in ("ok", "baseline", "changed"):
+                _safe(note_page, cfg, url, *seen)
         finally:
             _release_check(url)
     except Exception as e:
@@ -1554,9 +1562,11 @@ def _check_one(url, cfg, state, manual=False):
         record_check(state, url, False)
         _safe(record_check_result, cfg, state, url, "error", str(e))
         _safe(update_board, cfg, url, state)
+        _safe(update_client_board, None, state)
         return "error"
     _safe(record_check_result, cfg, state, url, result)
     _safe(update_board, cfg, url, state)
+    _safe(update_client_board, None, state)
     return result
 
 
@@ -1686,7 +1696,7 @@ from webmon.core import (
 )  # noqa: E402
 from webmon.backup import address_cfg, check_site, drop_known, first_look, known_text  # noqa: E402
 from webmon.telegram import (
-    match_keywords, notify_change, notify_escalation, notify_ha_webhook,
+    kw_regex, match_keywords, notify_change, notify_escalation, notify_ha_webhook,
 )  # noqa: E402
 from webmon.discord_out import (
     _dc_enabled, _now_epoch, dc_monitor_state, dc_notify_change, dc_notify_escalation,
@@ -1698,6 +1708,7 @@ from webmon.discord_channels import (
 )  # noqa: E402
 from webmon.debuglog import debug_event, debug_record  # noqa: E402
 from webmon.board import batch_headline, board_enrich, board_note, update_board  # noqa: E402
+from webmon.clients import note_page, update_client_board  # noqa: E402
 from webmon.records import (
     describe_change, flag, paged_out_blocks, save_boxes,
 )  # noqa: E402

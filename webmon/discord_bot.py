@@ -332,13 +332,9 @@ def _build_bot():
             return await deny(inter)
         keyword = keyword.strip()
         cfg = load_config()
-        kws = cfg.get("keywords", [])
-        if any(k.lower() == keyword.lower() for k in kws):
-            return await inter.response.send_message("Already watching that.", ephemeral=True)
-        kws.append(keyword)
-        cfg["keywords"] = kws
-        save_config(cfg)
-        add_log("INFO", f"Keyword added from Discord: {keyword}")
+        ok, err = await asyncio.to_thread(set_client, keyword, None, "Discord")
+        if not ok:
+            return await inter.response.send_message(f"{err}.", ephemeral=True)
         note = "" if cfg.get("keyword_alerts_enabled") else "\n⚠️ Keyword watch is turned off in webmon."
         await inter.response.send_message(f"🔎 Now watching **{_md(keyword)}**{note}")
 
@@ -347,14 +343,8 @@ def _build_bot():
     async def kw_remove(inter: discord.Interaction, keyword: str):
         if not allowed(inter):
             return await deny(inter)
-        cfg = load_config()
-        kws = cfg.get("keywords", [])
-        keep = [k for k in kws if k.lower() != keyword.strip().lower()]
-        if len(keep) == len(kws):
+        if not await asyncio.to_thread(remove_client, keyword, "Discord"):
             return await inter.response.send_message("Not watching that.", ephemeral=True)
-        cfg["keywords"] = keep
-        save_config(cfg)
-        add_log("INFO", f"Keyword removed from Discord: {keyword}")
         await inter.response.send_message(f"🗑️ Stopped watching **{_md(keyword)}**")
 
     @kw.command(name="list", description="Show watched keywords")
@@ -420,6 +410,25 @@ def _build_bot():
             d, _ = add_deadline(ent["url"], ent["block"], due, added_by=str(inter2.user), seen_iso=ent.get("ts"))
             await inter2.response.send_message(_tracking_msg(inter2.user, d))
 
+    async def track_entry(inter, key, ent):
+        """2.15: watch a post. Opening the site takes longer than Discord waits
+        for an answer, so say so first and follow up."""
+        args = (ent["url"], ent["block"], None, str(inter.user), ent.get("ts"))
+        d, need = await asyncio.to_thread(watch_post, *args, False)
+        if not d and need == "slow":
+            await inter.response.defer(thinking=True)
+            d, need = await asyncio.to_thread(watch_post, *args)
+        send = inter.followup.send if inter.response.is_done() else inter.response.send_message
+        if d:
+            return await send(_tracking_msg(inter.user, d))
+        if need == "published":
+            return await send("🔴 This post is already published.")
+        if not inter.response.is_done():
+            return await inter.response.send_modal(DueModal(key))
+        view = discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(label="Enter the time", emoji="⏰", custom_id=f"wm:T:{key}"))
+        await send("I couldn't find a timer on the site for this post.", view=view)
+
     @client.event
     async def on_interaction(inter: discord.Interaction):
         if inter.type != discord.InteractionType.component:
@@ -438,10 +447,9 @@ def _build_bot():
                 d = find_deadline(arg)
                 if d:
                     return await inter.response.send_message(f"Already tracking: deadline {_due_text(d)}", ephemeral=True)
-                d, need = add_deadline(ent["url"], ent["block"], None, added_by=str(inter.user), seen_iso=ent.get("ts"))
-                if need:
-                    return await inter.response.send_modal(DueModal(arg))
-                await inter.response.send_message(_tracking_msg(inter.user, d))
+                await track_entry(inter, arg, ent)
+            elif act == "T":          # 2.15: the timer couldn't be read, enter it by hand
+                await inter.response.send_modal(DueModal(arg))
             elif act == "r":
                 view = discord.ui.View.from_message(inter.message)
                 for item in view.children:
@@ -513,9 +521,9 @@ def _build_bot():
         due = parse_user_due(deadline) if deadline else None
         if deadline and not due:
             return await inter.response.send_message("Couldn't read that deadline.", ephemeral=True)
-        d, need = add_deadline(ent["url"], ent["block"], due, added_by=str(inter.user), seen_iso=ent.get("ts"))
-        if need:
-            return await inter.response.send_modal(DueModal(entry))
+        if not due:
+            return await track_entry(inter, entry, ent)
+        d, _ = add_deadline(ent["url"], ent["block"], due, added_by=str(inter.user), seen_iso=ent.get("ts"))
         await inter.response.send_message(_tracking_msg(inter.user, d))
 
     @tree.command(name="untrack", description="Stop tracking a deadline")
@@ -687,4 +695,5 @@ from webmon.rlive import (
 )  # noqa: E402
 from webmon.brief import build_brief  # noqa: E402
 from webmon.board import board_button  # noqa: E402
+from webmon.clients import remove_client, set_client, watch_post  # noqa: E402
 from webmon.race import build_race_board  # noqa: E402

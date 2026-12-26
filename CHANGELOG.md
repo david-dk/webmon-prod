@@ -1,5 +1,36 @@
 # Changelog
 
+## v2.15.0 (2026-12-26)
+
+- New: Client Watch, at the top of the main page. One row per client: name,
+  group, and status (time left, data published, timer ended, posted, can't
+  check, removed, not posted), soonest first. It reads everything listed on
+  each page, so a client who was already posted shows too.
+- The group is a dropdown: one group, all groups you monitor, or all groups plus
+  ransomware.live (searched once a day per client). It only sets what the row
+  shows. Alerts still cover every site.
+- Your keywords are the clients. They moved there from Settings › Keywords,
+  which keeps the alert switch and channel. Nothing to re-enter.
+- Click a client for the post, its history, CHECK NOW and RESET ALERT.
+- Names: spaces, hyphens and dots don't matter, and * stands for anything short
+  in between ("acme*medical" finds Acme Family Medical). Same for alerts.
+- New: watch a post without typing the time. ⏰ reads the site's own timer,
+  including ones webmon leaves out of its page text, and opens the post's own
+  page if the list has none. It asks for a time only if there is no timer.
+- ⏰ WATCH A POST picks any post listed now, or takes its link (only on sites you
+  monitor). Watched posts share the Client Watch table; the Deadlines card is gone.
+- A watched post is read again on every check: alerts when its timer is extended
+  or cut short, when it's published, and when it's gone for two checks.
+- Extra checks while a watched post is nearly due: every 10 minutes in the last 6
+  hours, every 5 in the last hour and up to 6 hours after. They wait for any
+  other check to finish.
+- New: #client-watch, made by the bot: the same table as one live message, edited
+  when a status changes. Off: Settings › Discord › "Bot makes #client-watch".
+- Fix: an old date in a write-up could be taken as a post's deadline.
+- Fix: settings and history files are swapped in whole, so nothing reads half a
+  file while it is being saved.
+- New webmon/clients.py and tests/feature_test_clients.py.
+
 ## v2.14.1 (2026-12-24)
 
 - Fix: a victim taken off 2027 could stay on #2027-board (ForHealth). One old

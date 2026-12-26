@@ -6,6 +6,7 @@ Split out of webmon_gui.py in 2.5.0: the code was moved, not changed.
 import os
 import re
 from datetime import datetime
+from functools import lru_cache
 
 import requests
 
@@ -172,21 +173,49 @@ def format_diff_for_telegram(name, url, diff, items=None, headline=None):
     return _tg_fit(lines)
 
 
+# 2.15: how a keyword is matched, everywhere. Spaces, hyphens, dots and
+# underscores never matter ("willow medical" finds willowmedical.com.au and
+# Willow-Medical), and * stands for anything short in between
+# ("willow*medical" finds Willow Family Medical).
+_KW_SEP = r"[\s._\-\u2010-\u2015]*"
+_KW_GAP = r"[^\n]{0,40}?"
+_KW_LONG = 8      # a run-together word this long also matches written apart
+
+
+@lru_cache(maxsize=2000)
+def kw_regex(keyword):
+    """The keyword as a compiled pattern, or None when there is nothing to match."""
+    parts = []
+    for piece in (keyword or "").strip().lower().split("*"):
+        words = [w for w in re.split(r"[\s._\-\u2010-\u2015]+", piece) if w]
+        if words:
+            parts.append(_KW_SEP.join(
+                (_KW_SEP if len(w) >= _KW_LONG else "").join(re.escape(c) for c in w) for w in words))
+    if not parts or not any(c.isalnum() for c in keyword):
+        return None
+    return re.compile(_KW_GAP.join(parts), re.I)
+
+
+def kw_hit(text, keywords):
+    """The first keyword found in the text, or None."""
+    for k in keywords or []:
+        rx = kw_regex(k) if isinstance(k, str) else None
+        if rx and rx.search(text or ""):
+            return k
+    return None
+
+
 def match_keywords(blocks, keywords):
     """Return [(keyword, block)] for every keyword found in the given blocks.
 
-    Case-insensitive substring match, so "partnered health" matches
-    "Partnered Health LLC" and "partneredhealth" matches
-    "www.partneredhealth.com". Matches run over NEW blocks only, so an alert
+    Case-insensitive, anywhere in the text (see kw_regex), so "partnered health"
+    matches "Partnered Health LLC" and "www.partneredhealth.com". Matches run over NEW blocks only, so an alert
     means "this just appeared", not "this is still on the page".
     """
     hits = []
     for kw in keywords:
-        k = (kw or "").strip().lower()
-        if not k:
-            continue
         for b in blocks:
-            if k in (b or "").lower():
+            if kw_hit(b, [kw]):
                 hits.append((kw, b))
                 break   # one hit per keyword is enough
     return hits

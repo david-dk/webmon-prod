@@ -170,7 +170,7 @@ check("every victim is in the thread", all(n[0].replace("_", "\\_") in txt for n
 check("the thread is silent and within limits", all(c[2]["flags"] == 4096 and len(c[2]["embeds"][0]["description"]) <= 4096 for c in full))
 tg = [c for c in CALLS if "telegram" in c[1] and "2027 · 60 new" in str(c[2].get("text"))]
 check("Telegram: one message, same headline", len(tg) == 1 and len(tg[0][2]["text"]) < 4096)
-b = [c for c in CALLS if c[0] == "PATCH" and "/messages/" in c[1]][-1][2]["embeds"]
+b = [c for c in CALLS if c[0] == "PATCH" and "/channels/" in c[1] and "/messages/" in c[1]][-1][2]["embeds"]
 size = sum(len(e["title"]) + len(e["description"]) + len(e.get("footer", {}).get("text", "")) for e in b)
 b = flat(b)
 check("board within Discord's limits", size <= 6000 and len(b["boxes"]) <= 10 and all(0 < len(f["value"]) <= 4096 for f in b["fields"]), size)
@@ -356,7 +356,7 @@ for u in (ONION, CLEAR):
 PAGES[CLEAR] = None
 CALLS.clear()
 engine._check_one(CLEAR, cfg, state)
-b = [c for c in CALLS if c[0] == "PATCH" and "/messages/" in c[1]][-1][2]["embeds"][0]["description"]
+b = [c for c in CALLS if c[0] == "PATCH" and "/channels/" in c[1] and "/messages/" in c[1]][-1][2]["embeds"][0]["description"]
 check("a down address shows red, victims stay", "🔴 Clearnet" in b and "🟢 Onion" in b and "**64** listed" in b, b)
 ent = core.json.load(open(core.DISCORD_STATE_FILE))["boards"]["2027"]
 DELETED.add(ent["channel_id"])

@@ -371,7 +371,7 @@ SETUP_CATEGORY = "webmon"
 CHANNEL_ICONS = {
     "leak-alerts": "🔔", "keyword-hits": "🚨", "system": "⚙️", "status-board": "📊",
     "daily-digest": "🗞️", "deadlines": "⏰", "all-claims": "🌐", "rl-watch": "👀",
-    "morning-brief": "☀️", "head-start": "🏁",
+    "morning-brief": "☀️", "head-start": "🏁", "client-watch": "👥",
 }
 
 

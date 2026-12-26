@@ -144,6 +144,18 @@ The bot makes a **Leak sites** category with one channel per group. Alerts
 still go to your main or forum channel as well, so you can compare the two.
 Adding, renaming or removing a site creates, renames or archives its channel.
 
+## #client-watch (2.15)
+
+The bot makes **#client-watch** in the webmon category: Client Watch from the main
+page as one live message, with each client, group and status. It is edited when a
+status changes, so it doesn't notify you. Alerts still go to #keyword-hits and
+#deadlines. Add clients on the main page or with `/keyword add`. Turn it off in
+**Settings › Discord Alerts**.
+
+⏰ on an alert reads the timer from the site. If it has to open the site first,
+the answer takes up to a couple of minutes. It asks for a time only if it can't
+find one.
+
 ## Status icons and #deadlines (1.9)
 
 Give the bot two more permissions: **Server Settings › Roles › DKrypt webmon
